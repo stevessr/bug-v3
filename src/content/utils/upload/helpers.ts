@@ -153,7 +153,7 @@ function handleTrustedUserInteraction(event: Event): void {
   if (event.isTrusted) trustedInteractionVersion++
 }
 
-function focusWithoutScroll(element: HTMLElement): void {
+export function focusWithoutScroll(element: HTMLElement): void {
   try {
     element.focus({ preventScroll: true })
   } catch {
@@ -337,6 +337,59 @@ export function resolveEditorInsertionTarget(
   if (target === null) return null
   if (target && isEditorUsable(target.element)) return target
   return captureEditorInsertionTarget()
+}
+
+function restoreTargetSelectionForFocus(target: EditorInsertionTarget): void {
+  if (target.kind === 'textarea') {
+    const valueLength = target.element.value.length
+    const start = Math.max(
+      0,
+      Math.min(target.hasInserted ? target.nextInsertionStart : target.start, valueLength)
+    )
+    const end = Math.max(
+      start,
+      Math.min(target.hasInserted ? target.nextInsertionStart : target.end, valueLength)
+    )
+    const direction = target.hasInserted ? 'none' : target.direction
+    try {
+      target.element.setSelectionRange(start, end, direction)
+    } catch {
+      target.element.setSelectionRange(start, end)
+    }
+    return
+  }
+
+  if (target.hasInserted) {
+    restoreProseMirrorInsertionCaret(target)
+    return
+  }
+
+  const editor = target.element
+  const range = isRangeInsideEditor(editor, target.range)
+    ? target.range.cloneRange()
+    : target.anchorTextOffset !== null
+      ? createRangeAtEditorContentOffset(editor, target.anchorTextOffset)
+      : createRangeAtEditorEnd(editor)
+  const selection = editor.ownerDocument.defaultView?.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+}
+
+/**
+ * Re-capture the remembered or unique Discourse editor insertion target and
+ * move DOM input focus back into that editor with its caret preserved.
+ */
+export function reacquireEditorInsertionTarget(): EditorInsertionTarget | null {
+  const target = captureEditorInsertionTarget()
+  if (!target || !isEditorUsable(target.element)) return null
+
+  trustedInteractionVersion++
+  restoreTargetSelectionForFocus(target)
+  focusWithoutScroll(target.element)
+  restoreTargetSelectionForFocus(target)
+  rememberEditor(target.element)
+
+  return lastFocusedEditor ? cloneEditorTarget(lastFocusedEditor) : target
 }
 
 function createInputEvent(text: string): Event {

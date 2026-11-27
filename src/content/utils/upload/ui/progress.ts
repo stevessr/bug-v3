@@ -35,7 +35,10 @@ export async function uploadAndInsert(
   // could only be written to an unrelated focused element.
   if (!frozenEditorTarget && routeContext !== 'chat') {
     addFilesToPreview(filesArray)
-    notify('未记录到 Discourse 编辑器光标。请先点击正文输入框，再重新打开上传面板。', 'error')
+    notify(
+      '未记录到 Discourse 编辑器光标。请先点击正文输入框，再点击顶部「重新获取焦点」或重新打开上传面板。',
+      'error'
+    )
     return
   }
 

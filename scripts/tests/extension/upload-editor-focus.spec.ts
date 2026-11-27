@@ -12,6 +12,7 @@ type UploadEditorHelpers = {
   captureEditorInsertionTarget: () => EditorInsertionTarget | null
   finalizeEditorInsertionCaret: (target: EditorInsertionTarget | null | undefined) => void
   insertIntoEditor: (text: string, target?: EditorInsertionTarget | null) => boolean
+  reacquireEditorInsertionTarget: () => EditorInsertionTarget | null
   resolveEditorInsertionTarget: (
     target: EditorInsertionTarget | null | undefined
   ) => EditorInsertionTarget | null
@@ -1018,5 +1019,160 @@ test.describe('uploaded image editor targeting', () => {
       editorC: '123',
       otherControl: 'panel'
     })
+  })
+
+  test('reacquireEditorInsertionTarget restores DOM focus and caret for textarea and ProseMirror', async ({
+    page
+  }) => {
+    await loadEditorHelpers(
+      page,
+      `
+        <textarea id="editor-a" class="d-editor-input">hello world</textarea>
+        <div class="ProseMirror-container">
+          <div id="pm-editor" contenteditable="true" translate="no" class="ProseMirror d-editor-input"><p>alpha beta</p></div>
+        </div>
+        <button id="other-btn" type="button">other</button>
+      `
+    )
+
+    const result = await page.evaluate(() => {
+      const helpers = (window as Window & { UploadEditorFocusTest: UploadEditorHelpers })
+        .UploadEditorFocusTest
+      const textarea = document.querySelector<HTMLTextAreaElement>('#editor-a')!
+      const pmEditor = document.querySelector<HTMLElement>('#pm-editor')!
+      const otherBtn = document.querySelector<HTMLButtonElement>('#other-btn')!
+
+      // Multiple unfocused editors initially -> returns null
+      const initialTarget = helpers.reacquireEditorInsertionTarget()
+
+      // Focus textarea at offset 6, then blur to other button
+      textarea.focus()
+      textarea.setSelectionRange(6, 6)
+      textarea.dispatchEvent(new Event('select', { bubbles: true }))
+      otherBtn.focus()
+
+      const textareaTarget = helpers.reacquireEditorInsertionTarget()
+      const textareaFocused = document.activeElement === textarea
+      const textareaCaret = textarea.selectionStart
+
+      // Switch to ProseMirror at offset 5, then blur to other button
+      pmEditor.focus()
+      const pmRange = document.createRange()
+      pmRange.setStart(pmEditor.querySelector('p')!.firstChild!, 5)
+      pmRange.collapse(true)
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(pmRange)
+      document.dispatchEvent(new Event('selectionchange'))
+      otherBtn.focus()
+      selection.removeAllRanges()
+
+      const pmTarget = helpers.reacquireEditorInsertionTarget()
+      const pmFocused =
+        document.activeElement === pmEditor || pmEditor.contains(document.activeElement)
+      const restoredRange = selection.rangeCount ? selection.getRangeAt(0) : null
+      const pmCaretOffset =
+        restoredRange && pmEditor.contains(restoredRange.startContainer)
+          ? restoredRange.startOffset
+          : -1
+
+      return {
+        initialTarget,
+        textareaHasTarget: Boolean(textareaTarget),
+        textareaFocused,
+        textareaCaret,
+        pmHasTarget: Boolean(pmTarget),
+        pmFocused,
+        pmCaretOffset
+      }
+    })
+
+    expect(result).toEqual({
+      initialTarget: null,
+      textareaHasTarget: true,
+      textareaFocused: true,
+      textareaCaret: 6,
+      pmHasTarget: true,
+      pmFocused: true,
+      pmCaretOffset: 5
+    })
+  })
+})
+
+const dialogAssetDirectory = path.resolve('dist/test-assets-upload-dialog')
+const dialogAssetName = 'upload-dialog-refocus.iife.js'
+
+test.describe('upload dialog header refocus button', () => {
+  test.describe.configure({ mode: 'serial' })
+
+  test.beforeAll(async () => {
+    await fs.rm(dialogAssetDirectory, { recursive: true, force: true })
+    await build({
+      configFile: false,
+      logLevel: 'silent',
+      publicDir: false,
+      resolve: {
+        alias: {
+          '@': path.resolve('src')
+        }
+      },
+      build: {
+        target: 'es2020',
+        minify: false,
+        sourcemap: false,
+        emptyOutDir: true,
+        outDir: dialogAssetDirectory,
+        lib: {
+          entry: path.resolve('src/content/utils/upload/ui.ts'),
+          name: 'UploadDialogUiTest',
+          formats: ['iife'],
+          fileName: () => dialogAssetName
+        }
+      }
+    })
+  })
+
+  test('renders top refocus button and reacquires editor focus + updates insertion target', async ({
+    page
+  }) => {
+    await page.goto('about:blank')
+    await page.setContent(`
+      <textarea id="editor-a" class="d-editor-input">first</textarea>
+      <textarea id="editor-b" class="d-editor-input">hello world</textarea>
+    `)
+    await page.addScriptTag({ path: path.join(dialogAssetDirectory, dialogAssetName) })
+
+    await page.evaluate(() => {
+      // Open dialog without focusing either editor first so initial editorTarget is null.
+      void (window as any).UploadDialogUiTest.showImageUploadDialog('composer')
+    })
+
+    const refocusBtn = page.locator('.drag-drop-upload-panel button.upload-refocus-btn')
+    await expect(refocusBtn).toBeVisible()
+    await expect(refocusBtn).toContainText('重新获取焦点')
+
+    // Clicking refocus when multiple editors exist and none was focused shows error toast
+    await refocusBtn.click()
+    await expect(page.locator('#emoji-ext-toast-container')).toContainText('未找到可用的输入框')
+
+    // Click into editor-b and place caret at offset 6, then click the top refocus button
+    await page.evaluate(() => {
+      const editorB = document.querySelector<HTMLTextAreaElement>('#editor-b')!
+      editorB.focus()
+      editorB.setSelectionRange(6, 6)
+      editorB.dispatchEvent(new Event('select', { bubbles: true }))
+    })
+
+    await refocusBtn.click()
+
+    await expect(page.locator('#editor-b')).toBeFocused()
+    expect(
+      await page.locator('#editor-b').evaluate(el => (el as HTMLTextAreaElement).selectionStart)
+    ).toBe(6)
+    await expect(page.locator('#emoji-ext-toast-container')).toContainText('已重新获取输入焦点')
+
+    // Close the dialog cleanly
+    await page.locator('.drag-drop-upload-panel button', { hasText: '✕' }).click()
+    await expect(page.locator('.drag-drop-upload-panel')).toHaveCount(0)
   })
 })

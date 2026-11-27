@@ -1,13 +1,36 @@
 import { DAEL, DOA } from '../dom/createEl'
+import { notify } from '../ui/notify'
 
 import { createDragDropUploadPanel } from './ui/builder'
 import { uploadAndInsert } from './ui/progress'
 import { handleDiffFiles, showDiffImagePicker } from './ui/diff'
 import { showFolderPickerWithUpload, collectFiles } from './ui/folder'
 import { handleUrlImport } from './ui/url'
-import { captureEditorInsertionTarget } from './helpers'
+import {
+  captureEditorInsertionTarget,
+  focusWithoutScroll,
+  reacquireEditorInsertionTarget
+} from './helpers'
 
 import type { DiscourseUploadRouteContext } from '@/content/discourse/utils/nativeUpload'
+
+function findUsableChatInput(): HTMLElement | null {
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      'textarea.chat-composer__input, .chat-composer__input[contenteditable="true"], .chat-composer__input'
+    )
+  )
+  for (const el of candidates) {
+    if (!el.isConnected) continue
+    if (el instanceof HTMLTextAreaElement && (el.disabled || el.readOnly)) continue
+    if (el.closest('[hidden], [aria-hidden="true"]')) continue
+    const style = window.getComputedStyle(el)
+    if (style.display !== 'none' && style.visibility !== 'hidden') {
+      return el
+    }
+  }
+  return null
+}
 
 export async function showImageUploadDialog(
   routeContext: DiscourseUploadRouteContext = 'auto'
@@ -15,11 +38,12 @@ export async function showImageUploadDialog(
   return new Promise(resolve => {
     // Freeze the composer and caret before any control in this dialog can take
     // focus. Every regular/folder upload in this dialog shares this target.
-    const editorTarget = captureEditorInsertionTarget()
+    let editorTarget = captureEditorInsertionTarget()
     const {
       panel,
       dropZone,
       fileInput,
+      refocusButton,
       closeButton,
       diffDropZone,
       diffFileInput,
@@ -261,9 +285,34 @@ export async function showImageUploadDialog(
       await handleUrlImport(urlTextarea, urlImportBtn, urlProgressList, routeContext)
     })
 
+    // Reacquire editor input focus handler
+    const handleRefocus = () => {
+      const nextTarget = reacquireEditorInsertionTarget()
+      if (nextTarget) {
+        editorTarget = nextTarget
+        notify('已重新获取输入焦点', 'success')
+        return
+      }
+
+      if (routeContext === 'chat') {
+        const chatInput = findUsableChatInput()
+        if (chatInput) {
+          focusWithoutScroll(chatInput)
+          notify('已重新获取聊天输入焦点', 'success')
+          return
+        }
+      }
+
+      editorTarget = null
+      notify('未找到可用的输入框，请先点击正文输入框后再试', 'error')
+    }
+
+    refocusButton.addEventListener('click', handleRefocus)
+
     // Close handlers — consolidated into enhancedCleanup
     const originalCleanup = cleanup
     const enhancedCleanup = () => {
+      refocusButton.removeEventListener('click', handleRefocus)
       urlTextarea.removeEventListener('paste', handlePanelPaste)
       ;['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
         document.removeEventListener(eventName, preventDefaults, false)

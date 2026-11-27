@@ -5,6 +5,7 @@ export interface DragDropElements {
   overlay: any
   dropZone: HTMLElement
   fileInput: HTMLInputElement
+  refocusButton: HTMLButtonElement
   closeButton: HTMLElement
   modeToggle: HTMLElement
   setUploadMode: (mode: UploadMode) => void

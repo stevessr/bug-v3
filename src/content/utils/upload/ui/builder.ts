@@ -61,7 +61,44 @@ export function createDragDropUploadPanel(): DragDropElements {
     title.textContent = mode === 'video' ? '上传视频' : '上传图片'
   })
 
+  const headerActions = createE('div', {
+    style: 'display: flex; align-items: center; gap: 6px; flex-shrink: 0;'
+  })
+
+  const refocusButton = createE('button', {
+    type: 'button',
+    class: 'upload-refocus-btn',
+    text: '🎯 重新获取焦点',
+    ti: '重新获取编辑器输入焦点',
+    attrs: { 'aria-label': '重新获取输入焦点' },
+    style: `
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 10px;
+      border: 1px solid var(--primary-low);
+      border-radius: 6px;
+      background: transparent;
+      color: var(--primary-high);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.4;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+    `
+  }) as HTMLButtonElement
+  refocusButton.addEventListener('mouseenter', () => {
+    refocusButton.style.backgroundColor = 'var(--primary-low)'
+    refocusButton.style.borderColor = 'var(--primary-low-mid, var(--primary-medium))'
+  })
+  refocusButton.addEventListener('mouseleave', () => {
+    refocusButton.style.backgroundColor = 'transparent'
+    refocusButton.style.borderColor = 'var(--primary-low)'
+  })
+
   const closeButton = createE('button', {
+    type: 'button',
     in: '✕',
     style: `
       background: none;
@@ -82,8 +119,11 @@ export function createDragDropUploadPanel(): DragDropElements {
     closeButton.style.backgroundColor = 'transparent'
   })
 
+  headerActions.appendChild(refocusButton)
+  headerActions.appendChild(closeButton)
+
   header.appendChild(titleGroup)
-  header.appendChild(closeButton)
+  header.appendChild(headerActions)
 
   // ---- Tab bar ----
   // Tabs share the row equally and never wrap: the injected panel is narrow and
@@ -207,6 +247,7 @@ export function createDragDropUploadPanel(): DragDropElements {
     overlay: null as any,
     dropZone: regular.dropZone,
     fileInput: regular.fileInput,
+    refocusButton,
     closeButton,
     modeToggle: regular.modeToggle,
     setUploadMode: regular.setMode,
