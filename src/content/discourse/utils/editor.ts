@@ -73,8 +73,133 @@ async function insertEmojiIntoChat(emoji: Emoji): Promise<boolean> {
   }
 }
 
+type EditorTarget =
+  | { kind: 'textarea'; element: HTMLTextAreaElement }
+  | { kind: 'prosemirror'; element: HTMLElement }
+  | { kind: 'contenteditable'; element: HTMLElement }
+
+function queryTextarea(selectors: string[]): HTMLTextAreaElement | null {
+  for (const selector of selectors) {
+    const el = DQS(selector)
+    if (el instanceof HTMLTextAreaElement) {
+      return el
+    }
+  }
+  return null
+}
+
+function queryHtmlElement(selectors: string[]): HTMLElement | null {
+  for (const selector of selectors) {
+    const el = DQS(selector)
+    if (el instanceof HTMLElement) {
+      return el
+    }
+  }
+  return null
+}
+
+function findEditorTarget(context: PickerContext): EditorTarget | null {
+  if (context === 'chat') {
+    const chatTextarea = queryTextarea([
+      'textarea#channel-composer',
+      'textarea.chat-composer__input'
+    ])
+    if (chatTextarea) return { kind: 'textarea', element: chatTextarea }
+
+    const chatProseMirror = queryHtmlElement([
+      '.ProseMirror.chat-composer__input[contenteditable="true"]',
+      '#channel-composer.ProseMirror[contenteditable="true"]',
+      '.ProseMirror.chat-composer__input'
+    ])
+    if (chatProseMirror) return { kind: 'prosemirror', element: chatProseMirror }
+
+    const chatEditable = queryHtmlElement([
+      '.chat-composer__input[contenteditable="true"]',
+      '#channel-composer[contenteditable="true"]'
+    ])
+    if (chatEditable) return { kind: 'contenteditable', element: chatEditable }
+  }
+
+  const standardTextarea = queryTextarea([
+    'textarea.d-editor-input',
+    'textarea.ember-text-area',
+    'textarea#channel-composer',
+    'textarea.chat-composer__input'
+  ])
+  if (standardTextarea) return { kind: 'textarea', element: standardTextarea }
+
+  const proseMirror = queryHtmlElement([
+    '.ProseMirror.d-editor-input[contenteditable="true"]',
+    '.ProseMirror.d-editor-input',
+    '.ProseMirror.chat-composer__input[contenteditable="true"]',
+    '#channel-composer.ProseMirror[contenteditable="true"]'
+  ])
+  if (proseMirror) return { kind: 'prosemirror', element: proseMirror }
+
+  const contentEditable = queryHtmlElement(['[contenteditable="true"]'])
+  if (contentEditable) return { kind: 'contenteditable', element: contentEditable }
+
+  return null
+}
+
+function ensureSelectionInside(el: HTMLElement): Selection | null {
+  el.focus()
+  const selection = window.getSelection()
+  if (!selection) return null
+  const hasInsideRange =
+    selection.rangeCount > 0 && el.contains(selection.getRangeAt(0).startContainer)
+  if (!hasInsideRange) {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    range.collapse(false)
+    selection.removeAllRanges()
+    selection.addRange(range)
+  }
+  return selection
+}
+
+function insertPlainTextIntoRichEditor(el: HTMLElement, text: string, isProseMirror: boolean) {
+  const selection = ensureSelectionInside(el)
+  if (isProseMirror) {
+    try {
+      document.dispatchEvent(new Event('selectionchange'))
+      const dt = new DataTransfer()
+      dt.setData('text/plain', text)
+      const paste = new ClipboardEvent('paste', {
+        clipboardData: dt,
+        bubbles: true,
+        cancelable: true
+      })
+      el.dispatchEvent(paste)
+      if (paste.defaultPrevented) return
+    } catch {
+      // Fall through to execCommand / Range insertion
+    }
+    try {
+      if (document.execCommand('insertText', false, text)) return
+    } catch {
+      // Fall through to Range insertion
+    }
+  }
+
+  const textNode = document.createTextNode(text)
+  if (selection && selection.rangeCount > 0) {
+    const range = selection.getRangeAt(0)
+    range.deleteContents()
+    range.insertNode(textNode)
+    range.setStartAfter(textNode)
+    range.setEndAfter(textNode)
+    selection.removeAllRanges()
+    selection.addRange(range)
+  } else {
+    el.appendChild(textNode)
+  }
+  el.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }))
+}
+
 export async function insertEmojiIntoEditor(emoji: Emoji, context?: PickerContext) {
   const em = emoji
+  const resolvedContext = context ?? (isChatComposerActive() ? 'chat' : 'composer')
 
   // Add emoji to favorites automatically
   try {
@@ -102,35 +227,16 @@ export async function insertEmojiIntoEditor(emoji: Emoji, context?: PickerContex
   // If emoji has customOutput configured, use it directly
   if (em.customOutput && em.customOutput.trim()) {
     const customText = em.customOutput
+    const target = findEditorTarget(resolvedContext)
 
-    // Try several selectors as fallback targets
-    const selectors = [
-      'textarea.d-editor-input',
-      'textarea.ember-text-area',
-      '#channel-composer',
-      '.chat-composer__input',
-      'textarea.chat-composer__input'
-    ]
-
-    const richEle = DQS('.ProseMirror.d-editor-input') as HTMLElement | null
-    let textArea: HTMLTextAreaElement | null = null
-    for (const s of selectors) {
-      const el = DQS(s) as HTMLTextAreaElement | null
-      if (el) {
-        textArea = el
-        break
-      }
-    }
-
-    const contentEditable = DQS('[contenteditable="true"]') as HTMLElement | null
-
-    if (!textArea && !richEle && !contentEditable) {
+    if (!target) {
       console.warn('找不到输入框')
       return
     }
 
     // Insert custom output text
-    if (textArea) {
+    if (target.kind === 'textarea') {
+      const textArea = target.element
       const startPos = textArea.selectionStart
       const endPos = textArea.selectionEnd
       textArea.value =
@@ -140,77 +246,23 @@ export async function insertEmojiIntoEditor(emoji: Emoji, context?: PickerContex
 
       textArea.selectionStart = textArea.selectionEnd = startPos + customText.length
       textArea.focus()
-    } else if (richEle) {
-      // For rich text editor, insert as text node
-      const textNode = document.createTextNode(customText)
-      const selection = window.getSelection()
-      if (selection && selection.rangeCount > 0) {
-        const range = selection.getRangeAt(0)
-        range.deleteContents()
-        range.insertNode(textNode)
-        range.setStartAfter(textNode)
-        range.setEndAfter(textNode)
-        selection.removeAllRanges()
-        selection.addRange(range)
-      }
-      richEle.focus()
-    } else if (contentEditable) {
-      const textNode = document.createTextNode(customText)
-      const selection = window.getSelection()
-      if (selection && selection.rangeCount > 0) {
-        const range = selection.getRangeAt(0)
-        range.deleteContents()
-        range.insertNode(textNode)
-        range.setStartAfter(textNode)
-        range.setEndAfter(textNode)
-        selection.removeAllRanges()
-        selection.addRange(range)
-      }
-      contentEditable.focus()
+      textArea.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }))
+    } else {
+      insertPlainTextIntoRichEditor(target.element, customText, target.kind === 'prosemirror')
     }
 
     return
   }
 
   // 聊天编辑器：优先走 Discourse 原生聊天图片上传机制
-  const resolvedContext = context ?? (isChatComposerActive() ? 'chat' : 'composer')
   if (resolvedContext === 'chat' && em.url) {
     const uploaded = await insertEmojiIntoChat(em)
     if (uploaded) return
     // 原生上传不可用时，回退为下面的文本插入
   }
 
-  // Default behavior: use markdown/html format based on settings
-  // Try several selectors as fallback targets. Some pages (eg. chat) use
-  // different textarea ids/classes such as #channel-composer or
-  // .chat-composer__input. Also prefer any ember-text-area instances.
-  const selectors = [
-    'textarea.d-editor-input',
-    'textarea.ember-text-area',
-    '#channel-composer',
-    '.chat-composer__input',
-    'textarea.chat-composer__input'
-  ]
-
-  // Prefer the rich ProseMirror editor when present
-  const richEle = DQS('.ProseMirror.d-editor-input') as HTMLElement | null
-
-  // Find the first matching textarea from the selectors list
-  let textArea: HTMLTextAreaElement | null = null
-  for (const s of selectors) {
-    const el = DQS(s) as HTMLTextAreaElement | null
-    if (el) {
-      textArea = el
-      break
-    }
-  }
-
-  // As an extra fallback, try any contenteditable element often used as an
-  // input (for chat/composer implementations). We'll treat it similar to a
-  // rich editor and insert HTML or plain text accordingly.
-  const contentEditable = DQS('[contenteditable="true"]') as HTMLElement | null
-
-  if (!textArea && !richEle && !contentEditable) {
+  const target = findEditorTarget(resolvedContext)
+  if (!target) {
     console.warn('找不到输入框')
     return
   }
@@ -230,7 +282,8 @@ export async function insertEmojiIntoEditor(emoji: Emoji, context?: PickerContex
   const outputFormat =
     (cachedState && cachedState.settings && cachedState.settings.outputFormat) || 'markdown'
 
-  if (textArea) {
+  if (target.kind === 'textarea') {
+    const textArea = target.element
     let emojiText = ''
 
     if (em.customOutput) {
@@ -257,17 +310,20 @@ export async function insertEmojiIntoEditor(emoji: Emoji, context?: PickerContex
 
     const event = new Event('input', { bubbles: true, cancelable: true })
     textArea.dispatchEvent(event)
-  } else if (richEle) {
+  } else if (target.kind === 'prosemirror') {
+    const richEle = target.element
     const numericWidth = Number(width) || 500
     const pixelWidth = Math.max(1, Math.round(numericWidth * (scale / 100)))
     const imgTemplate = `<img src="${em.url}" alt="${em.name}" width="${width}" height="${height}" data-scale="${scale}" style="width: ${pixelWidth}px">`
 
+    ensureSelectionInside(richEle)
     try {
       const dt = new DataTransfer()
       dt.setData('text/html', imgTemplate)
       const evt = new ClipboardEvent('paste', {
         clipboardData: dt,
-        bubbles: true
+        bubbles: true,
+        cancelable: true
       })
       richEle.dispatchEvent(evt)
     } catch (_e) {
@@ -278,7 +334,8 @@ export async function insertEmojiIntoEditor(emoji: Emoji, context?: PickerContex
       }
       void _e
     }
-  } else if (contentEditable) {
+  } else {
+    const contentEditable = target.element
     // Insert into a generic contenteditable. If the format is HTML, insert
     // an <img>; otherwise append a markdown-like text node.
     try {
@@ -287,7 +344,7 @@ export async function insertEmojiIntoEditor(emoji: Emoji, context?: PickerContex
         const pixelWidth = Math.max(1, Math.round(numericWidth * (scale / 100)))
         const imgTemplate = `<img src="${em.url}" alt="${em.name}" width="${width}" height="${height}" data-scale="${scale}" style="width: ${pixelWidth}px"> `
         // Use the Selection/Range API to insert HTML
-        const sel = window.getSelection()
+        const sel = ensureSelectionInside(contentEditable)
         if (sel && sel.rangeCount > 0) {
           const range = sel.getRangeAt(0)
           const frag = document.createRange().createContextualFragment(imgTemplate)
@@ -300,27 +357,11 @@ export async function insertEmojiIntoEditor(emoji: Emoji, context?: PickerContex
         } else {
           contentEditable.insertAdjacentHTML('beforeend', imgTemplate)
         }
+        contentEditable.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }))
       } else {
         const emojiText = `${buildMarkdownImage(`${em.name}|${width}x${height},${scale}%`, getSafeEmojiSource(em))} `
-        // Append text node
-        const textNode = document.createTextNode(emojiText)
-        const sel = window.getSelection()
-        if (sel && sel.rangeCount > 0) {
-          const range = sel.getRangeAt(0)
-          range.deleteContents()
-          range.insertNode(textNode)
-          range.setStartAfter(textNode)
-          range.collapse(true)
-          sel.removeAllRanges()
-          sel.addRange(range)
-        } else {
-          contentEditable.appendChild(textNode)
-        }
+        insertPlainTextIntoRichEditor(contentEditable, emojiText, false)
       }
-
-      // Emit input events to mimic user interaction
-      const inputEvt = new Event('input', { bubbles: true, cancelable: true })
-      contentEditable.dispatchEvent(inputEvt)
     } catch (e) {
       console.warn('无法向 contenteditable 插入表情', e)
     }

@@ -5,27 +5,72 @@ import { notify } from './ui'
 import { createE, DQSA, DQS, DOA, DAEL, animateEnter, animateExit, ANIMATION_DURATION } from './dom'
 
 // Different toolbar selectors for different contexts
-const TOOLBAR_SELECTORS = [
-  '.d-editor-button-bar', // Standard editor toolbar (no [role] constraint for mobile compatibility)
-  '.chat-composer__inner-container' // Chat composer
-]
+const STANDARD_TOOLBAR_SELECTOR = '.d-editor-button-bar' // Standard editor toolbar (no [role] constraint for mobile compatibility)
+const CHAT_COMPOSER_INNER_SELECTOR = '.chat-composer__inner-container' // Chat composer
+const CHAT_COMPOSER_INPUT_ROW_SELECTOR = '.chat-composer__input-row' // Chat composer input row (modern Discourse)
+const CHAT_NATIVE_EMOJI_TRIGGER_SELECTOR = [
+  '.composer-picker-trigger:not(.emoji-extension-button)',
+  '.emoji-picker-trigger:not(.emoji-extension-button)',
+  '.chat-composer-button.--emoji:not(.emoji-extension-button)',
+  '.chat-composer-button.-emoji:not(.emoji-extension-button)'
+].join(', ')
+const CHAT_FALLBACK_ANCHOR_SELECTOR = '.chat-composer-separator, .chat-composer-button__wrapper'
+
+function isChatComposerToolbar(toolbar: Element): boolean {
+  return (
+    toolbar.classList.contains('chat-composer__inner-container') ||
+    toolbar.classList.contains('chat-composer__input-row')
+  )
+}
+
+function resolveChatToolbarContainer(toolbar: Element): Element {
+  if (toolbar.classList.contains('chat-composer__input-row')) {
+    return toolbar
+  }
+  return toolbar.querySelector(CHAT_COMPOSER_INPUT_ROW_SELECTOR) || toolbar
+}
 
 export function findToolbar(): Element | null {
-  for (const selector of TOOLBAR_SELECTORS) {
-    const toolbar = DQS(selector)
-    if (toolbar) {
-      return toolbar
-    }
+  const standardToolbar = DQS(STANDARD_TOOLBAR_SELECTOR)
+  if (standardToolbar) {
+    return standardToolbar
   }
+
+  const chatInner = DQS(CHAT_COMPOSER_INNER_SELECTOR)
+  if (chatInner) {
+    return resolveChatToolbarContainer(chatInner)
+  }
+
+  const chatRow = DQS(CHAT_COMPOSER_INPUT_ROW_SELECTOR)
+  if (chatRow) {
+    return chatRow
+  }
+
   return null
 }
 
 export function findAllToolbars(): Element[] {
   const toolbars: Element[] = []
-  for (const selector of TOOLBAR_SELECTORS) {
-    const elements = DQSA(selector)
-    toolbars.push(...Array.from(elements))
+  const seen = new Set<Element>()
+  const pushUnique = (el: Element) => {
+    if (!seen.has(el)) {
+      seen.add(el)
+      toolbars.push(el)
+    }
   }
+
+  for (const el of Array.from(DQSA(STANDARD_TOOLBAR_SELECTOR))) {
+    pushUnique(el)
+  }
+
+  for (const chatInner of Array.from(DQSA(CHAT_COMPOSER_INNER_SELECTOR))) {
+    pushUnique(resolveChatToolbarContainer(chatInner))
+  }
+
+  for (const chatRow of Array.from(DQSA(CHAT_COMPOSER_INPUT_ROW_SELECTOR))) {
+    pushUnique(chatRow)
+  }
+
   return toolbars
 }
 
@@ -438,7 +483,8 @@ function createEmojiButton(isChatComposer: boolean, icon: string): HTMLButtonEle
       'emoji-picker-trigger',
       'chat-composer-button',
       'btn-transparent',
-      '-emoji'
+      '-emoji',
+      '--emoji'
     )
     emojiButton.setAttribute('aria-expanded', 'false')
     emojiButton.setAttribute('data-identifier', 'emoji-picker')
@@ -482,27 +528,41 @@ export function injectButton(toolbar: Element, skipIfSubmenuInjectorEnabled: boo
     return
   }
 
-  // Check if we already injected buttons in this toolbar
+  const isChatComposer = isChatComposerToolbar(toolbar)
+
+  // Chat composer: only inject the emoji picker button (icon 🐟) inside the input row
+  if (isChatComposer) {
+    const targetContainer = resolveChatToolbarContainer(toolbar)
+    const composerRoot = toolbar.closest(CHAT_COMPOSER_INNER_SELECTOR) || toolbar
+
+    // Clean up any misplaced buttons previously appended outside .chat-composer__input-row
+    const misplacedButtons = Array.from(
+      composerRoot.querySelectorAll('.emoji-extension-button')
+    ).filter(btn => !targetContainer.contains(btn))
+    misplacedButtons.forEach(btn => btn.remove())
+
+    if (targetContainer.querySelector('.emoji-extension-button')) {
+      return
+    }
+
+    const emojiButton = createEmojiButton(true, '🐟')
+    const anchor =
+      targetContainer.querySelector(CHAT_NATIVE_EMOJI_TRIGGER_SELECTOR) ||
+      targetContainer.querySelector(CHAT_FALLBACK_ANCHOR_SELECTOR)
+
+    if (anchor?.parentElement) {
+      anchor.parentElement.insertBefore(emojiButton, anchor)
+    } else {
+      targetContainer.appendChild(emojiButton)
+    }
+    return
+  }
+
+  // Check if we already injected buttons in this standard toolbar
   if (
     toolbar.querySelector('.emoji-extension-button') ||
     toolbar.querySelector('.image-upload-button')
   ) {
-    return
-  }
-
-  const isChatComposer = toolbar.classList.contains('chat-composer__inner-container')
-
-  // Chat composer: only inject the emoji picker button (icon 🐟)
-  if (isChatComposer) {
-    const emojiButton = createEmojiButton(true, '🐟')
-    const emojiPickerBtn = toolbar.querySelector(
-      '.emoji-picker-trigger:not(.emoji-extension-button)'
-    )
-    if (emojiPickerBtn) {
-      toolbar.insertBefore(emojiButton, emojiPickerBtn)
-    } else {
-      toolbar.appendChild(emojiButton)
-    }
     return
   }
 

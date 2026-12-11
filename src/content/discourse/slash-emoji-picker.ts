@@ -14,7 +14,7 @@ import { buildMarkdownImage, getEmojiShortUrl, shouldUseShortUrl } from '@/utils
 
 type Editor = HTMLTextAreaElement | HTMLElement
 const SELECTOR =
-  'textarea.d-editor-input, textarea.chat-composer__input, textarea#channel-composer, .ProseMirror.d-editor-input[contenteditable="true"]'
+  'textarea.d-editor-input, textarea.chat-composer__input, textarea#channel-composer, .ProseMirror.d-editor-input[contenteditable="true"], .ProseMirror.chat-composer__input[contenteditable="true"]'
 const ID = 'emoji-extension-slash-picker'
 
 /** Delegated listeners survive Discourse SPA editor replacement. Returns a cleanup for tests/uninject. */
