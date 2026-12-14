@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X.com Auto Download
 // @namespace    http://tampermonkey.net/
-// @version      1.5
+// @version      1.6
 // @description  Automatically download images from X.com based on configured suffixes
 // @author       Code
 // @match        https://x.com/*
@@ -16,6 +16,37 @@
   'use strict'
 
   // --- Utils ---
+  const PAGER_TRACK_SELECTOR = '[style*="--pager-drag-offset"]'
+  const MEDIA_FRAME_SELECTOR = '[style*="--media-aspect-ratio"]'
+  const CLASSIC_MODAL_SELECTOR = '[role="dialog"], [aria-modal="true"]'
+  const CLASSIC_MEDIA_VIEWER_SELECTOR =
+    '[data-testid="swipe-to-dismiss"], [role="group"][aria-roledescription="carousel"]'
+  const AVATAR_SELECTOR = '.x-avatar, [data-post-avatar], [data-testid*="UserAvatar"]'
+  const HIDDEN_ANCESTOR_SELECTOR = '[aria-hidden="true"], [inert]'
+  const LIGHTBOX_CLOSE_ICON_SELECTOR =
+    ':scope > div > button svg[data-icon="icon-close-md"], :scope > button svg[data-icon="icon-close-md"]'
+  const FILTERED_PATH_SEGMENTS = [
+    '/emoji/',
+    '/amplify_video_thumb/',
+    '/ext_tw_video_thumb/',
+    '/tweet_video_thumb/'
+  ]
+
+  function upgradeImageQuality(url) {
+    try {
+      const u = new URL(url)
+      if (u.searchParams.get('name') === 'medium') {
+        u.searchParams.set('name', 'large')
+        return u.toString()
+      }
+    } catch {
+      if (url.includes('name=medium')) {
+        return url.replace('name=medium', 'name=large')
+      }
+    }
+    return url
+  }
+
   function normalizeUrl(raw) {
     if (!raw) return null
     raw = raw.trim()
@@ -33,14 +64,199 @@
     try {
       const u = new URL(raw)
       const host = u.hostname.toLowerCase()
-      const allowed = ['pbs.twimg.com', 'twimg.com', 'twitter.com', 'x.com', 'pbs.twimg']
-      const ok = allowed.some(a => host.endsWith(a) || host.includes(a))
+      const allowed = ['pbs.twimg.com', 'twimg.com', 'twitter.com', 'x.com']
+      const ok = allowed.some(a => host === a || host.endsWith('.' + a))
       if (!ok) return null
     } catch {
       return null
     }
 
-    return raw
+    return upgradeImageQuality(raw)
+  }
+
+  function safeDecodeURIComponent(value) {
+    try {
+      return decodeURIComponent(value)
+    } catch {
+      return value
+    }
+  }
+
+  function isFilteredMediaUrl(url) {
+    try {
+      const parsed = new URL(url)
+      const pathname = parsed.pathname.toLowerCase()
+      const format = (parsed.searchParams.get('format') || '').toLowerCase()
+      if (pathname.endsWith('.svg') || format === 'svg') return true
+      return FILTERED_PATH_SEGMENTS.some(segment => pathname.includes(segment))
+    } catch {
+      return false
+    }
+  }
+
+  function hasLightboxChrome(start, maxDepth = 8) {
+    if (start.closest(CLASSIC_MODAL_SELECTOR)) return true
+
+    let current = start.parentElement
+    for (let depth = 0; current && current !== document.body && depth < maxDepth; depth++) {
+      if (current.tagName === 'MAIN' || current.id === 'react-root') break
+      if (current.querySelector(LIGHTBOX_CLOSE_ICON_SELECTOR)) return true
+      current = current.parentElement
+    }
+
+    return false
+  }
+
+  function getActivePagerSlideIndex(pagerTrack) {
+    const transform = pagerTrack.style.transform || pagerTrack.getAttribute('style') || ''
+
+    const percentMatch = transform.match(/translateX\(\s*(?:calc\(\s*)?([+-]?\d+(?:\.\d+)?)%/i)
+    if (percentMatch) {
+      const pct = Number(percentMatch[1])
+      if (!Number.isFinite(pct)) return null
+      const roundedMultiple = Math.round(pct / 100) * 100
+      if (Math.abs(pct - roundedMultiple) >= 1) return null
+      return Math.round(Math.abs(pct) / 100)
+    }
+
+    if (
+      /translateX\(\s*(?:calc\(\s*)?0(?:px)?(?:\s*[+)]|\s*$)/i.test(transform) ||
+      /translateX\(\s*(?:calc\(\s*)?var\(--pager-drag-offset/i.test(transform)
+    ) {
+      return 0
+    }
+
+    return null
+  }
+
+  function isActivePagerSlide(img, pagerTrack) {
+    const slides = Array.from(pagerTrack.children)
+    if (slides.length <= 1) return true
+
+    let slide = img
+    while (slide && slide.parentElement !== pagerTrack) {
+      slide = slide.parentElement
+    }
+    if (!slide) return false
+
+    const slideIndex = slides.indexOf(slide)
+    if (slideIndex < 0) return false
+
+    const activeIndex = getActivePagerSlideIndex(pagerTrack)
+    if (activeIndex !== null) {
+      return slideIndex === activeIndex
+    }
+
+    const transform = pagerTrack.style.transform || pagerTrack.getAttribute('style') || ''
+    if (/translateX\(\s*(?:calc\(\s*)?[+-]?\d+(?:\.\d+)?%/i.test(transform)) {
+      return false
+    }
+
+    const viewport = pagerTrack.parentElement
+    if (viewport) {
+      const vpRect = viewport.getBoundingClientRect()
+      const slideRect = slide.getBoundingClientRect()
+      if (vpRect.width > 0 && slideRect.width > 0) {
+        const centerX = slideRect.left + slideRect.width / 2
+        return centerX >= vpRect.left && centerX <= vpRect.right
+      }
+    }
+
+    return slideIndex === 0
+  }
+
+  function isAutoDownloadTargetImage(img) {
+    if (!img || !img.isConnected) return false
+    if (img.closest('article')) return false
+    if (img.closest('a')) return false
+    if (img.closest('[id$="-attachments"]')) return false
+    if (img.closest(AVATAR_SELECTOR)) return false
+    if (img.closest(HIDDEN_ANCESTOR_SELECTOR)) return false
+
+    const pagerTrack = img.closest(PAGER_TRACK_SELECTOR)
+    if (pagerTrack) {
+      if (!isActivePagerSlide(img, pagerTrack)) return false
+      const inMediaFrame = Boolean(img.closest(MEDIA_FRAME_SELECTOR))
+      const isViewerImg =
+        img.classList.contains('object-contain') && img.classList.contains('select-none')
+      if (inMediaFrame || isViewerImg || hasLightboxChrome(pagerTrack)) {
+        return true
+      }
+    }
+
+    const mediaFrame = img.closest(MEDIA_FRAME_SELECTOR)
+    if (mediaFrame && hasLightboxChrome(mediaFrame)) {
+      return true
+    }
+
+    if (img.closest(CLASSIC_MODAL_SELECTOR) && img.closest(CLASSIC_MEDIA_VIEWER_SELECTOR)) {
+      return true
+    }
+
+    return false
+  }
+
+  function parseSrcsetUrls(srcset) {
+    if (!srcset) return []
+
+    const rawParts = srcset.split(',')
+    const mergedParts = []
+    for (const part of rawParts) {
+      const trimmed = part.trim()
+      if (!trimmed) continue
+      if (
+        mergedParts.length > 0 &&
+        !/\s/.test(mergedParts[mergedParts.length - 1]) &&
+        !/^(?:https?:\/\/|\/\/|\/)/i.test(trimmed)
+      ) {
+        mergedParts[mergedParts.length - 1] += `,${part}`
+      } else {
+        mergedParts.push(trimmed)
+      }
+    }
+
+    const entries = []
+    for (let i = 0; i < mergedParts.length; i++) {
+      const tokens = mergedParts[i].split(/\s+/)
+      const url = tokens[0]
+      if (!url) continue
+      const descriptor = tokens[1] || ''
+      let kindRank = 0
+      let priority = 1
+      const widthMatch = descriptor.match(/^(\d+(?:\.\d+)?)w$/i)
+      const densityMatch = descriptor.match(/^(\d+(?:\.\d+)?)x$/i)
+      if (widthMatch) {
+        kindRank = 2
+        priority = Number(widthMatch[1])
+      } else if (densityMatch) {
+        kindRank = 1
+        priority = Number(densityMatch[1])
+      }
+      entries.push({ url, kindRank, priority, order: i })
+    }
+
+    entries.sort((a, b) => b.kindRank - a.kindRank || b.priority - a.priority || b.order - a.order)
+    return entries.map(entry => entry.url)
+  }
+
+  function getImageCandidateUrls(img) {
+    const rawCandidates = []
+    const srcset = img.getAttribute('srcset') || img.srcset || ''
+    if (srcset) rawCandidates.push(...parseSrcsetUrls(srcset))
+    if (img.currentSrc) rawCandidates.push(img.currentSrc)
+    const attrSrc = img.getAttribute('src')
+    if (attrSrc) rawCandidates.push(attrSrc)
+    if (img.src && img.src !== attrSrc) rawCandidates.push(img.src)
+
+    const unique = []
+    const seen = new Set()
+    for (const raw of rawCandidates) {
+      const normalized = normalizeUrl(raw)
+      if (!normalized || isFilteredMediaUrl(normalized) || seen.has(normalized)) continue
+      seen.add(normalized)
+      unique.push(normalized)
+    }
+    return unique
   }
 
   // --- Storage codec (与扩展 storageCodec.ts 相同的 v3 格式) ---
@@ -576,22 +792,25 @@
       }
     }
 
-    shouldDownload(url) {
-      if (!this.settings.enableAutoDownload) return false
-      if (this.isInHistory(url)) return false
-
+    matchesSuffixes(url) {
       const suffixes = Array.isArray(this.settings.autoDownloadSuffixes)
         ? this.settings.autoDownloadSuffixes
         : []
 
       if (suffixes.length === 0) return false
 
-      const decodedUrl = decodeURIComponent(url)
+      const decodedUrl = safeDecodeURIComponent(url)
 
       return suffixes.some(suffix => {
         if (!suffix) return false
         return decodedUrl.includes(suffix)
       })
+    }
+
+    shouldDownload(url) {
+      if (!this.settings.enableAutoDownload) return false
+      if (this.isInHistory(url)) return false
+      return this.matchesSuffixes(url)
     }
 
     triggerAutoDownload(imageUrl) {
@@ -917,13 +1136,65 @@
   new SettingsUI(autoDownloadManager)
 
   // --- Image Observer ---
-  function observeImages() {
+  const pagerObservers = new Map()
+
+  function cleanupDisconnectedPagerObservers() {
+    for (const [track, trackObserver] of pagerObservers.entries()) {
+      if (!track.isConnected) {
+        trackObserver.disconnect()
+        pagerObservers.delete(track)
+      }
+    }
+  }
+
+  function observePagerTrack(track) {
+    if (pagerObservers.has(track) || !track.isConnected) return
+    const trackObserver = new MutationObserver(() => {
+      if (!track.isConnected) {
+        trackObserver.disconnect()
+        pagerObservers.delete(track)
+        return
+      }
+      checkForImages(track)
+    })
+    trackObserver.observe(track, {
+      attributes: true,
+      attributeFilter: ['style']
+    })
+    pagerObservers.set(track, trackObserver)
+  }
+
+  function scanAndObservePagerTracks(root) {
+    if (root instanceof Element && (root.tagName === 'ARTICLE' || root.closest('article'))) {
+      return
+    }
+    if (root instanceof HTMLElement) {
+      if (root.matches(PAGER_TRACK_SELECTOR)) {
+        observePagerTrack(root)
+      }
+      const ancestorTrack = root.closest(PAGER_TRACK_SELECTOR)
+      if (ancestorTrack instanceof HTMLElement) {
+        observePagerTrack(ancestorTrack)
+      }
+    }
+    root.querySelectorAll(PAGER_TRACK_SELECTOR).forEach(el => {
+      if (el instanceof HTMLElement) observePagerTrack(el)
+    })
+  }
+
+  async function observeImages() {
+    if (!document.body) return
+    await autoDownloadManager.historyReady
+
     const observer = new MutationObserver(mutations => {
       for (const mutation of mutations) {
         if (mutation.type === 'childList') {
+          if (mutation.removedNodes.length > 0 && pagerObservers.size > 0) {
+            cleanupDisconnectedPagerObservers()
+          }
           mutation.addedNodes.forEach(node => {
             if (node.nodeType === 1) {
-              // Element
+              scanAndObservePagerTracks(node)
               checkForImages(node)
             }
           })
@@ -937,25 +1208,34 @@
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['src']
+      attributeFilter: ['src', 'srcset']
     })
 
     // Initial scan
+    scanAndObservePagerTracks(document.body)
     checkForImages(document.body)
   }
 
   function checkForImages(root) {
+    if (!autoDownloadManager.settings.enableAutoDownload) return
+    if (root.tagName === 'IMG') {
+      checkImage(root)
+      return
+    }
+    if (root instanceof Element && (root.tagName === 'ARTICLE' || root.closest('article'))) {
+      return
+    }
     const imgs = root.querySelectorAll('img')
     imgs.forEach(checkImage)
-    if (root.tagName === 'IMG') checkImage(root)
   }
 
   function checkImage(img) {
-    const src = img.src
-    if (!src) return
-    const normalized = normalizeUrl(src)
-    if (normalized) {
-      autoDownloadManager.triggerAutoDownload(normalized)
+    if (!autoDownloadManager.settings.enableAutoDownload) return
+    if (!isAutoDownloadTargetImage(img)) return
+    const candidates = getImageCandidateUrls(img)
+    const targetUrl = candidates.find(url => autoDownloadManager.matchesSuffixes(url))
+    if (targetUrl) {
+      autoDownloadManager.triggerAutoDownload(targetUrl)
     }
   }
 

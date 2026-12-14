@@ -1,6 +1,7 @@
 import { DOA, createE } from '../../utils/dom/createEl'
 import type { DownloadImageMessage } from '../../../types/messages'
 
+import { getImageCandidateUrls, isAutoDownloadTargetImage } from './mediaTarget'
 import { decodeHistory, decodeSettings, encodeHistory, encodeSettings } from './storageCodec'
 
 /**
@@ -104,7 +105,7 @@ function normalizeUrl(raw: string): string | null {
     const u = new URL(raw)
     const host = u.hostname.toLowerCase()
     const allowed = ['pbs.twimg.com', 'twimg.com', 'twitter.com', 'x.com']
-    const ok = allowed.some(a => host.endsWith(a) || host.includes(a))
+    const ok = allowed.some(a => host === a || host.endsWith('.' + a))
     if (!ok) return null
   } catch {
     return null
@@ -114,6 +115,14 @@ function normalizeUrl(raw: string): string | null {
   raw = upgradeImageQuality(raw)
 
   return raw
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
 }
 
 /**
@@ -290,15 +299,18 @@ export class AutoDownloadManager {
     await this.saveSettings()
   }
 
-  shouldDownload(url: string): boolean {
-    if (!this.settings.enableAutoDownload) return false
-    if (this.isInHistory(url)) return false
-
+  matchesSuffixes(url: string): boolean {
     const suffixes = this.settings.autoDownloadSuffixes
     if (!Array.isArray(suffixes) || suffixes.length === 0) return false
 
-    const decodedUrl = decodeURIComponent(url)
+    const decodedUrl = safeDecodeURIComponent(url)
     return suffixes.some(suffix => suffix && decodedUrl.includes(suffix))
+  }
+
+  shouldDownload(url: string): boolean {
+    if (!this.settings.enableAutoDownload) return false
+    if (this.isInHistory(url)) return false
+    return this.matchesSuffixes(url)
   }
 
   async triggerAutoDownload(imageUrl: string): Promise<void> {
@@ -334,14 +346,16 @@ export class AutoDownloadManager {
 
   /**
    * 检查单个图片并触发下载
+   * 仅处理媒体大图查看器（Lightbox）中的当前图片，跳过 <article> 时间线/回复帖子等缩略图
    */
   checkImage(img: HTMLImageElement): void {
-    const src = img.src
-    if (!src) return
+    if (!this.settings.enableAutoDownload) return
+    if (!isAutoDownloadTargetImage(img)) return
 
-    const normalized = normalizeUrl(src)
-    if (normalized) {
-      this.triggerAutoDownload(normalized)
+    const candidates = getImageCandidateUrls(img, normalizeUrl)
+    const targetUrl = candidates.find(url => this.matchesSuffixes(url))
+    if (targetUrl) {
+      void this.triggerAutoDownload(targetUrl)
     }
   }
 
@@ -349,12 +363,20 @@ export class AutoDownloadManager {
    * 检查元素及其子元素中的所有图片
    */
   checkForImages(root: Element | Document): void {
-    const imgs = root.querySelectorAll('img')
-    imgs.forEach(img => this.checkImage(img as HTMLImageElement))
+    if (!this.settings.enableAutoDownload) return
 
     if ((root as HTMLElement).tagName === 'IMG') {
       this.checkImage(root as HTMLImageElement)
+      return
     }
+
+    // 跳过帖子正文 <article> 子树，避免在滚动时间线时做无谓扫描
+    if (root instanceof Element && (root.tagName === 'ARTICLE' || root.closest('article'))) {
+      return
+    }
+
+    const imgs = root.querySelectorAll('img')
+    imgs.forEach(img => this.checkImage(img as HTMLImageElement))
   }
 }
 

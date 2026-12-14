@@ -7,6 +7,14 @@ export { AutoDownloadManager, getAutoDownloadManager } from './manager'
 export type { AutoDownloadSettings } from './manager'
 export { AutoDownloadSettingsUI } from './settingsUI'
 export { startImageObserver, stopImageObserver } from './observer'
+export {
+  getActivePagerSlideIndex,
+  getImageCandidateUrls,
+  isActivePagerSlide,
+  isAutoDownloadTargetImage,
+  isFilteredMediaUrl,
+  parseSrcsetUrls
+} from './mediaTarget'
 
 import { getAutoDownloadManager } from './manager'
 import { AutoDownloadSettingsUI } from './settingsUI'
