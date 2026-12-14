@@ -243,6 +243,32 @@ function createAvifMtStubPlugin(): Plugin {
   }
 }
 
+// Guard Vite's preload helper against Service Worker / non-DOM contexts where
+// `document` and `window` are undefined (e.g. background.js dynamic imports).
+function createServiceWorkerSafePreloadPlugin(): Plugin {
+  return {
+    name: 'service-worker-safe-preload',
+    apply: 'build',
+    transform(code, id) {
+      if (id !== '\0vite/preload-helper.js') return null
+      let next = code
+      if (next.includes('deps && deps.length > 0')) {
+        next = next.replace(
+          'deps && deps.length > 0',
+          "typeof document !== 'undefined' && deps && deps.length > 0"
+        )
+      }
+      if (next.includes('window.dispatchEvent(e);')) {
+        next = next.replace(
+          'window.dispatchEvent(e);',
+          "if (typeof window !== 'undefined') window.dispatchEvent(e);"
+        )
+      }
+      return next === code ? null : { code: next, map: null }
+    }
+  }
+}
+
 export default defineConfig(({ mode }) => {
   // 根据构建模式设置编译期标志
   const isDev = mode === 'development'
@@ -348,6 +374,7 @@ export default defineConfig(({ mode }) => {
       createAntDesignVueOnDemandPlugin(),
       createPruneKatexFallbackFontsPlugin(),
       createAvifMtStubPlugin(),
+      createServiceWorkerSafePreloadPlugin(),
       vue({
         // 优化：启用 Vue 的响应式转换优化
         script: {
