@@ -18,6 +18,29 @@ export const isEmojiGroupStorageKey = (key: string) => key.startsWith('emojiGrou
 export const isCompactStorageKey = (key: string) =>
   isEmojiGroupStorageKey(key) || COMPACT_KEYS.has(key)
 
+export function isBr2CompactValue(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value[0] === 'br2' &&
+    typeof value[1] === 'number' &&
+    Array.isArray(value[2])
+  )
+}
+
+function uint32DecimalLength(n: number): number {
+  if (n < 10) return 1
+  if (n < 100) return 2
+  if (n < 1000) return 3
+  if (n < 10000) return 4
+  if (n < 100000) return 5
+  if (n < 1000000) return 6
+  if (n < 10000000) return 7
+  if (n < 100000000) return 8
+  if (n < 1000000000) return 9
+  return 10
+}
+
 const BROTLI_WASM_GZ_PATH = 'assets/brotli_wasm_bg.wasm.gz'
 
 const hasWasmMagic = (buffer: ArrayBuffer): boolean => {
@@ -27,7 +50,6 @@ const hasWasmMagic = (buffer: ArrayBuffer): boolean => {
 }
 
 async function resolveBrotliWasmBinary(): Promise<ArrayBuffer | undefined> {
-  if (typeof DecompressionStream !== 'function') return undefined
   try {
     const getURL = typeof chrome !== 'undefined' ? chrome.runtime?.getURL : undefined
     const gzUrl =
@@ -35,9 +57,14 @@ async function resolveBrotliWasmBinary(): Promise<ArrayBuffer | undefined> {
         ? getURL(BROTLI_WASM_GZ_PATH)
         : new URL(BROTLI_WASM_GZ_PATH, new URL(/* @vite-ignore */ '../', import.meta.url)).href
     const response = await fetch(gzUrl)
-    if (!response.ok || !response.body) return undefined
+    if (!response.ok) return undefined
+    const rawBuffer = await response.arrayBuffer()
+    // HTTP preview servers may serve .wasm.gz with Content-Encoding: gzip so fetch()
+    // returns already-decompressed WASM bytes; detect magic before piping through gunzip.
+    if (hasWasmMagic(rawBuffer)) return rawBuffer
+    if (typeof DecompressionStream !== 'function') return undefined
     const buffer = await new Response(
-      response.body.pipeThrough(new DecompressionStream('gzip'))
+      new Blob([rawBuffer]).stream().pipeThrough(new DecompressionStream('gzip'))
     ).arrayBuffer()
     return hasWasmMagic(buffer) ? buffer : undefined
   } catch {
@@ -121,10 +148,19 @@ function encodeCompactValue(value: unknown): unknown {
   const padded = new Uint8Array(Math.ceil(binary.length / 4) * 4)
   padded.set(binary)
   const view = new DataView(padded.buffer)
-  const words = Array.from({ length: padded.length / 4 }, (_, i) => view.getUint32(i * 4, true))
+  const words = new Array<number>(padded.length / 4)
+  let wordsJsonLength = 0
+  for (let i = 0; i < words.length; i++) {
+    const word = view.getUint32(i * 4, true)
+    words[i] = word
+    wordsJsonLength += uint32DecimalLength(word)
+  }
   const compressed = ['br2', binary.length, words]
-  // Account for ALL JSON overhead, not just compressed payload bytes.
-  return strToU8(JSON.stringify(compressed)).length < bytes.length ? compressed : value
+  // Exact ASCII byte length of JSON.stringify(["br2",byteLength,[w0,w1,...]])
+  // without allocating an intermediate serialized string.
+  const compressedJsonBytes =
+    11 + String(binary.length).length + wordsJsonLength + Math.max(0, words.length - 1)
+  return compressedJsonBytes < bytes.length ? compressed : value
 }
 
 export function encodeStorageValue(key: string, value: unknown, timestamp = Date.now()): unknown {

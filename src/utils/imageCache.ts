@@ -401,7 +401,7 @@ export class ImageCache {
       if (!this.db) return null
 
       const id = this.generateId(url)
-      const transaction = this.db.transaction([this.options.storeName], 'readwrite')
+      const transaction = this.db.transaction([this.options.storeName], 'readonly')
       const store = transaction.objectStore(this.options.storeName)
 
       return new Promise(resolve => {
@@ -419,8 +419,13 @@ export class ImageCache {
           // 验证缓存是否有效：blob 存在且 size > 0
           if (!entry.blob || entry.size <= 0) {
             warnCache(`Invalid cache entry (empty blob), removing: ${url.slice(0, 50)}...`)
-            // 删除无效缓存
-            store.delete(entry.id)
+            // 仅在异常空条目时发起独立写事务删除，正常读取保持只读且不重写整个 Blob
+            try {
+              const delTx = this.db?.transaction([this.options.storeName], 'readwrite')
+              delTx?.objectStore(this.options.storeName).delete(entry.id)
+            } catch {
+              /* ignore */
+            }
             this.memoryCache.delete(url)
             resolve(null)
             return
@@ -428,13 +433,7 @@ export class ImageCache {
 
           logCache(`IndexedDB cache hit for: ${url.slice(0, 50)}...`)
 
-          // 更新访问统计
-          const now = Date.now()
-          entry.lastAccessed = now
-          entry.accessCount++
-          store.put(entry)
-
-          // 创建 blob URL 并加入内存缓存
+          // 创建 blob URL 并加入内存缓存（访问热度由 memoryCache LRU 维护，避免读命中重写 Blob）
           try {
             const blobUrl = URL.createObjectURL(entry.blob)
             this.memoryCache.set(url, blobUrl, entry.size)
@@ -463,7 +462,7 @@ export class ImageCache {
       await this.ensureInitialized()
       if (!this.db) return new Map()
 
-      const transaction = this.db.transaction([this.options.storeName], 'readwrite')
+      const transaction = this.db.transaction([this.options.storeName], 'readonly')
       const store = transaction.objectStore(this.options.storeName)
       const results = new Map<string, CacheEntry>()
 

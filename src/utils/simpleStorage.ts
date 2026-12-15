@@ -12,6 +12,7 @@
 import {
   decodeStorageValue,
   encodeStorageValue,
+  isBr2CompactValue,
   isEmojiGroupStorageKey,
   isCompactStorageKey,
   initializeStorageCodec
@@ -153,6 +154,9 @@ const upgradeGroupSnapshots = async (
   const candidates: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(snapshots)) {
     if (!isCompactStorageKey(key) || value == null) continue
+    // 已是 br2 紧凑格式（收藏分组除外，其仍由 getAllEmojiGroups 处理引用迁移）或短字符串，跳过无意义的解压+重压
+    if (isBr2CompactValue(value) && key !== 'emojiGroup_favorites') continue
+    if (typeof value === 'string' && !value.startsWith('eg1:') && value.length < 128) continue
     const upgraded = encodeStorageValue(key, value)
     if (JSON.stringify(upgraded) !== JSON.stringify(value)) candidates[key] = upgraded
   }
@@ -177,14 +181,24 @@ const upgradeGroupSnapshots = async (
   }
 }
 
-async function hydrateFavorites(key: string, value: any): Promise<any> {
+async function hydrateFavorites(
+  key: string,
+  value: any,
+  knownUnpacked?: Record<string, any>
+): Promise<any> {
   if (key !== 'emojiGroup_favorites' || !Array.isArray(value?.emojis)) return value
   const ids = [
     ...new Set(value.emojis.map((emoji: any) => emoji.sourceGroupId).filter(Boolean))
   ] as string[]
   if (!ids.length) return value
   const sources = await Promise.all(
-    ids.map(id => storageGet<EmojiGroup>(`emojiGroup_${id}`, false))
+    ids.map(id => {
+      const groupKey = `${STORAGE_KEYS.GROUP_PREFIX}${id}`
+      if (knownUnpacked && knownUnpacked[groupKey]) {
+        return Promise.resolve(knownUnpacked[groupKey] as EmojiGroup)
+      }
+      return storageGet<EmojiGroup>(groupKey, false)
+    })
   )
   return resolveFavoriteGroup(
     value,
@@ -312,7 +326,8 @@ export async function storageBatchGet(keys: string[]): Promise<Record<string, an
   if (unpacked.emojiGroup_favorites)
     unpacked.emojiGroup_favorites = await hydrateFavorites(
       'emojiGroup_favorites',
-      unpacked.emojiGroup_favorites
+      unpacked.emojiGroup_favorites,
+      unpacked
     )
   return unpacked
 }
@@ -715,8 +730,10 @@ export async function getAllEmojiGroups(): Promise<EmojiGroup[]> {
   if (typeof indexedDB !== 'undefined') {
     await cleanupArchivedGroupStorage()
   }
-  // Upgrade every existing group key, including legacy keys not referenced by the index.
+  // Upgrade every existing group key, including legacy keys not referenced by the index,
+  // and reuse the single storage.local.get(null) snapshot to avoid duplicate reads & decompressions.
   const api = getChromeAPI()
+  const groups: EmojiGroup[] = []
   if (api?.storage?.local) {
     const snapshots = await new Promise<Record<string, unknown>>((resolve, reject) => {
       api.storage.local.get(null, values => {
@@ -726,25 +743,45 @@ export async function getAllEmojiGroups(): Promise<EmojiGroup[]> {
       })
     })
     await upgradeGroupSnapshots(api, snapshots)
-  } else if (isLocalStorageAvailable()) {
-    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
-    for (const key of keys) if (key && isCompactStorageKey(key)) localStorageGet(key)
-  }
-  const index = await getEmojiGroupIndex()
-  if (index.length === 0) {
-    return []
-  }
 
-  // 批量读取所有分组
-  const groupKeys = index.map(({ id }) => `${STORAGE_KEYS.GROUP_PREFIX}${id}`)
-  const results = await storageBatchGet(groupKeys)
+    const rawIndex = snapshots[STORAGE_KEYS.GROUP_INDEX]
+    const index =
+      rawIndex != null
+        ? (decodeStorageValue(STORAGE_KEYS.GROUP_INDEX, rawIndex) as Array<{
+            id: string
+            order: number
+          }> | null)
+        : null
+    if (!Array.isArray(index) || index.length === 0) {
+      return []
+    }
 
-  // 按索引顺序重组分组数据
-  const groups: EmojiGroup[] = []
-  for (const { id } of index) {
-    const groupData = results[`${STORAGE_KEYS.GROUP_PREFIX}${id}`]
-    if (groupData) {
-      groups.push(groupData as EmojiGroup)
+    for (const { id } of index) {
+      const rawGroup = snapshots[`${STORAGE_KEYS.GROUP_PREFIX}${id}`]
+      if (rawGroup != null) {
+        const groupData = decodeStorageValue(`${STORAGE_KEYS.GROUP_PREFIX}${id}`, rawGroup)
+        if (groupData) {
+          groups.push(groupData as EmojiGroup)
+        }
+      }
+    }
+  } else {
+    if (isLocalStorageAvailable()) {
+      const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+      for (const key of keys) if (key && isCompactStorageKey(key)) localStorageGet(key)
+    }
+    const index = await getEmojiGroupIndex()
+    if (index.length === 0) {
+      return []
+    }
+
+    const groupKeys = index.map(({ id }) => `${STORAGE_KEYS.GROUP_PREFIX}${id}`)
+    const results = await storageBatchGet(groupKeys)
+    for (const { id } of index) {
+      const groupData = results[`${STORAGE_KEYS.GROUP_PREFIX}${id}`]
+      if (groupData) {
+        groups.push(groupData as EmojiGroup)
+      }
     }
   }
 

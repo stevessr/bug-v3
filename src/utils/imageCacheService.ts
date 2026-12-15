@@ -245,14 +245,24 @@ export class ImageCacheService {
     const store = transaction.objectStore(this.STORE_NAME)
 
     return new Promise((resolve, reject) => {
-      const request = store.put(cachedImage)
+      const existingReq = store.get(id)
+      existingReq.onsuccess = () => {
+        const existing = existingReq.result as CachedImage | undefined
+        const request = store.put(cachedImage)
 
-      request.onsuccess = () => {
-        this.updateStats()
-        resolve()
+        request.onsuccess = () => {
+          if (existing) {
+            this.stats.totalSize = Math.max(0, this.stats.totalSize - existing.size + blob.size)
+          } else {
+            this.stats.totalImages += 1
+            this.stats.totalSize += blob.size
+          }
+          resolve()
+        }
+
+        request.onerror = () => reject(request.error)
       }
-
-      request.onerror = () => reject(request.error)
+      existingReq.onerror = () => reject(existingReq.error)
     })
   }
 
@@ -316,16 +326,25 @@ export class ImageCacheService {
     })
   }
 
-  private async ensureCacheLimit(): Promise<void> {
-    if (!this.db) return
+  private ensureCacheLimitInFlight: Promise<void> | null = null
 
-    // Use count() first to check if cleanup is needed
-    const transaction = this.db.transaction([this.STORE_NAME], 'readonly')
-    const store = transaction.objectStore(this.STORE_NAME)
+  private ensureCacheLimit(): Promise<void> {
+    if (!this.db) return Promise.resolve()
+    if (this.ensureCacheLimitInFlight) return this.ensureCacheLimitInFlight
 
-    const countRequest = store.count()
-    countRequest.onsuccess = async () => {
-      const count = countRequest.result
+    const run = async (): Promise<void> => {
+      if (!this.db) return
+      const count = await new Promise<number>(resolve => {
+        if (!this.db) {
+          resolve(0)
+          return
+        }
+        const transaction = this.db.transaction([this.STORE_NAME], 'readonly')
+        const store = transaction.objectStore(this.STORE_NAME)
+        const countRequest = store.count()
+        countRequest.onsuccess = () => resolve(countRequest.result)
+        countRequest.onerror = () => resolve(0)
+      })
 
       // Quick check: if count is within limits and we haven't exceeded size recently, skip
       if (
@@ -335,45 +354,56 @@ export class ImageCacheService {
         return
       }
 
-      // Need to collect entries for cleanup - use cursor with minimal data
-      if (!this.db) {
-        throw new Error('Database not initialized')
-      }
-      const cleanupTransaction = this.db.transaction([this.STORE_NAME], 'readonly')
-      const cleanupStore = cleanupTransaction.objectStore(this.STORE_NAME)
-
-      const entries: Array<{
-        id: string
-        size: number
-        lastAccessed: number
-        accessCount: number
-      }> = []
-      let totalSize = 0
-
-      const cursorRequest = cleanupStore.openCursor()
-      cursorRequest.onsuccess = async () => {
-        const cursor = cursorRequest.result
-        if (cursor) {
-          const img = cursor.value as CachedImage
-          entries.push({
-            id: img.id,
-            size: img.size,
-            lastAccessed: img.lastAccessed,
-            accessCount: img.accessCount
-          })
-          totalSize += img.size
-          cursor.continue()
-        } else {
-          // Cursor finished - check if cleanup needed
-          const needsCleanup =
-            entries.length > this.MAX_CACHE_ENTRIES || totalSize > this.MAX_CACHE_SIZE
-
-          if (needsCleanup) {
-            await this.cleanupCacheFromEntries(entries, totalSize, entries.length)
+      if (!this.db) return
+      const { entries, totalSize } = await new Promise<{
+        entries: Array<{ id: string; size: number; lastAccessed: number; accessCount: number }>
+        totalSize: number
+      }>(resolve => {
+        const entries: Array<{
+          id: string
+          size: number
+          lastAccessed: number
+          accessCount: number
+        }> = []
+        let sizeSum = 0
+        if (!this.db) {
+          resolve({ entries, totalSize: 0 })
+          return
+        }
+        const cleanupTransaction = this.db.transaction([this.STORE_NAME], 'readonly')
+        const cleanupStore = cleanupTransaction.objectStore(this.STORE_NAME)
+        const cursorRequest = cleanupStore.openCursor()
+        cursorRequest.onsuccess = () => {
+          const cursor = cursorRequest.result
+          if (cursor) {
+            const img = cursor.value as CachedImage
+            entries.push({
+              id: img.id,
+              size: img.size,
+              lastAccessed: img.lastAccessed,
+              accessCount: img.accessCount
+            })
+            sizeSum += img.size
+            cursor.continue()
+          } else {
+            resolve({ entries, totalSize: sizeSum })
           }
         }
+        cursorRequest.onerror = () => resolve({ entries, totalSize: sizeSum })
+      })
+
+      const needsCleanup =
+        entries.length > this.MAX_CACHE_ENTRIES || totalSize > this.MAX_CACHE_SIZE
+
+      if (needsCleanup) {
+        await this.cleanupCacheFromEntries(entries, totalSize, entries.length)
       }
     }
+
+    this.ensureCacheLimitInFlight = run().finally(() => {
+      this.ensureCacheLimitInFlight = null
+    })
+    return this.ensureCacheLimitInFlight
   }
 
   private async cleanupCacheFromEntries(
