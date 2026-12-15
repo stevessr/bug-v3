@@ -22,7 +22,6 @@
   const CLASSIC_MEDIA_VIEWER_SELECTOR =
     '[data-testid="swipe-to-dismiss"], [role="group"][aria-roledescription="carousel"]'
   const AVATAR_SELECTOR = '.x-avatar, [data-post-avatar], [data-testid*="UserAvatar"]'
-  const HIDDEN_ANCESTOR_SELECTOR = '[aria-hidden="true"], [inert]'
   const LIGHTBOX_CLOSE_ICON_SELECTOR =
     ':scope > div > button svg[data-icon="icon-close-md"], :scope > button svg[data-icon="icon-close-md"]'
   const FILTERED_PATH_SEGMENTS = [
@@ -107,75 +106,16 @@
     return false
   }
 
-  function getActivePagerSlideIndex(pagerTrack) {
-    const transform = pagerTrack.style.transform || pagerTrack.getAttribute('style') || ''
-
-    const percentMatch = transform.match(/translateX\(\s*(?:calc\(\s*)?([+-]?\d+(?:\.\d+)?)%/i)
-    if (percentMatch) {
-      const pct = Number(percentMatch[1])
-      if (!Number.isFinite(pct)) return null
-      const roundedMultiple = Math.round(pct / 100) * 100
-      if (Math.abs(pct - roundedMultiple) >= 1) return null
-      return Math.round(Math.abs(pct) / 100)
-    }
-
-    if (
-      /translateX\(\s*(?:calc\(\s*)?0(?:px)?(?:\s*[+)]|\s*$)/i.test(transform) ||
-      /translateX\(\s*(?:calc\(\s*)?var\(--pager-drag-offset/i.test(transform)
-    ) {
-      return 0
-    }
-
-    return null
-  }
-
-  function isActivePagerSlide(img, pagerTrack) {
-    const slides = Array.from(pagerTrack.children)
-    if (slides.length <= 1) return true
-
-    let slide = img
-    while (slide && slide.parentElement !== pagerTrack) {
-      slide = slide.parentElement
-    }
-    if (!slide) return false
-
-    const slideIndex = slides.indexOf(slide)
-    if (slideIndex < 0) return false
-
-    const activeIndex = getActivePagerSlideIndex(pagerTrack)
-    if (activeIndex !== null) {
-      return slideIndex === activeIndex
-    }
-
-    const transform = pagerTrack.style.transform || pagerTrack.getAttribute('style') || ''
-    if (/translateX\(\s*(?:calc\(\s*)?[+-]?\d+(?:\.\d+)?%/i.test(transform)) {
-      return false
-    }
-
-    const viewport = pagerTrack.parentElement
-    if (viewport) {
-      const vpRect = viewport.getBoundingClientRect()
-      const slideRect = slide.getBoundingClientRect()
-      if (vpRect.width > 0 && slideRect.width > 0) {
-        const centerX = slideRect.left + slideRect.width / 2
-        return centerX >= vpRect.left && centerX <= vpRect.right
-      }
-    }
-
-    return slideIndex === 0
-  }
-
   function isAutoDownloadTargetImage(img) {
     if (!img || !img.isConnected) return false
     if (img.closest('article')) return false
     if (img.closest('a')) return false
     if (img.closest('[id$="-attachments"]')) return false
     if (img.closest(AVATAR_SELECTOR)) return false
-    if (img.closest(HIDDEN_ANCESTOR_SELECTOR)) return false
 
+    // 新版 X.com Pager / Carousel 查看器：多图轮播内的所有图片（含 aria-hidden/inert 的其他 slide）均下载
     const pagerTrack = img.closest(PAGER_TRACK_SELECTOR)
     if (pagerTrack) {
-      if (!isActivePagerSlide(img, pagerTrack)) return false
       const inMediaFrame = Boolean(img.closest(MEDIA_FRAME_SELECTOR))
       const isViewerImg =
         img.classList.contains('object-contain') && img.classList.contains('select-none')
@@ -189,7 +129,11 @@
       return true
     }
 
-    if (img.closest(CLASSIC_MODAL_SELECTOR) && img.closest(CLASSIC_MEDIA_VIEWER_SELECTOR)) {
+    const classicViewer = img.closest(CLASSIC_MEDIA_VIEWER_SELECTOR)
+    if (
+      classicViewer &&
+      (img.closest(CLASSIC_MODAL_SELECTOR) || hasLightboxChrome(classicViewer))
+    ) {
       return true
     }
 
@@ -661,6 +605,8 @@
     constructor() {
       this.DOWNLOAD_HISTORY_KEY = 'x-autodownload-history'
       this.HISTORY_EXPIRY_TIME = 24 * 60 * 60 * 1000 // 24 hours
+      this.historySaveInFlight = null
+      this.historySaveDirty = false
       this.settings = this.loadSettings()
       this.historyReady = this.loadHistory()
       this.cleanExpiredHistory()
@@ -753,13 +699,28 @@
       }
     }
 
-    async saveHistoryObj(historyObj) {
-      try {
-        this.historyObj = historyObj
-        GM_setValue(this.DOWNLOAD_HISTORY_KEY, await encodeHistoryAsync(historyObj))
-      } catch (error) {
-        console.error('[AutoDownloadManager] Failed to save history:', error)
+    saveHistoryObj(historyObj) {
+      this.historyObj = historyObj
+      if (this.historySaveInFlight) {
+        this.historySaveDirty = true
+        return this.historySaveInFlight
       }
+
+      const flush = async () => {
+        try {
+          do {
+            this.historySaveDirty = false
+            GM_setValue(this.DOWNLOAD_HISTORY_KEY, await encodeHistoryAsync(this.historyObj || {}))
+          } while (this.historySaveDirty)
+        } catch (error) {
+          console.error('[AutoDownloadManager] Failed to save history:', error)
+        } finally {
+          this.historySaveInFlight = null
+        }
+      }
+
+      this.historySaveInFlight = flush()
+      return this.historySaveInFlight
     }
 
     addToHistory(url) {
@@ -1136,52 +1097,6 @@
   new SettingsUI(autoDownloadManager)
 
   // --- Image Observer ---
-  const pagerObservers = new Map()
-
-  function cleanupDisconnectedPagerObservers() {
-    for (const [track, trackObserver] of pagerObservers.entries()) {
-      if (!track.isConnected) {
-        trackObserver.disconnect()
-        pagerObservers.delete(track)
-      }
-    }
-  }
-
-  function observePagerTrack(track) {
-    if (pagerObservers.has(track) || !track.isConnected) return
-    const trackObserver = new MutationObserver(() => {
-      if (!track.isConnected) {
-        trackObserver.disconnect()
-        pagerObservers.delete(track)
-        return
-      }
-      checkForImages(track)
-    })
-    trackObserver.observe(track, {
-      attributes: true,
-      attributeFilter: ['style']
-    })
-    pagerObservers.set(track, trackObserver)
-  }
-
-  function scanAndObservePagerTracks(root) {
-    if (root instanceof Element && (root.tagName === 'ARTICLE' || root.closest('article'))) {
-      return
-    }
-    if (root instanceof HTMLElement) {
-      if (root.matches(PAGER_TRACK_SELECTOR)) {
-        observePagerTrack(root)
-      }
-      const ancestorTrack = root.closest(PAGER_TRACK_SELECTOR)
-      if (ancestorTrack instanceof HTMLElement) {
-        observePagerTrack(ancestorTrack)
-      }
-    }
-    root.querySelectorAll(PAGER_TRACK_SELECTOR).forEach(el => {
-      if (el instanceof HTMLElement) observePagerTrack(el)
-    })
-  }
-
   async function observeImages() {
     if (!document.body) return
     await autoDownloadManager.historyReady
@@ -1189,12 +1104,8 @@
     const observer = new MutationObserver(mutations => {
       for (const mutation of mutations) {
         if (mutation.type === 'childList') {
-          if (mutation.removedNodes.length > 0 && pagerObservers.size > 0) {
-            cleanupDisconnectedPagerObservers()
-          }
           mutation.addedNodes.forEach(node => {
             if (node.nodeType === 1) {
-              scanAndObservePagerTracks(node)
               checkForImages(node)
             }
           })
@@ -1212,7 +1123,6 @@
     })
 
     // Initial scan
-    scanAndObservePagerTracks(document.body)
     checkForImages(document.body)
   }
 
@@ -1222,8 +1132,9 @@
       checkImage(root)
       return
     }
-    if (root instanceof Element && (root.tagName === 'ARTICLE' || root.closest('article'))) {
-      return
+    if (root instanceof Element) {
+      if (root.childElementCount === 0) return
+      if (root.tagName === 'ARTICLE' || root.closest('article')) return
     }
     const imgs = root.querySelectorAll('img')
     imgs.forEach(checkImage)
@@ -1231,6 +1142,7 @@
 
   function checkImage(img) {
     if (!autoDownloadManager.settings.enableAutoDownload) return
+    if (!img.getAttribute('src') && !img.getAttribute('srcset') && !img.src) return
     if (!isAutoDownloadTargetImage(img)) return
     const candidates = getImageCandidateUrls(img)
     const targetUrl = candidates.find(url => autoDownloadManager.matchesSuffixes(url))

@@ -44,6 +44,45 @@ const LIGHTBOX_HTML = `
 </div>
 `
 
+const MULTI_CAROUSEL_LIGHTBOX_HTML = `
+<div class="flex min-h-0 grow">
+  <div class="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+    <div class="relative flex min-h-0 flex-col flex-1">
+      <div aria-roledescription="carousel" class="relative flex h-full w-full touch-none overflow-hidden" role="group">
+        <span class="sr-only"></span>
+        <span aria-live="polite" class="sr-only">Slide 1 of 2 - Carousel</span>
+        <div id="carousel-track" class="flex h-full w-full min-w-0" role="list" style="transform: translateX(calc(0% + var(--pager-drag-offset, 0px))); --pager-drag-offset: 0px;">
+          <div class="flex h-full w-full min-w-0 shrink-0 flex-col outline-none" role="listitem" tabindex="-1">
+            <div class="relative flex min-h-0 flex-1 items-center justify-center [container-type:size]">
+              <div class="relative aspect-(--media-aspect-ratio) w-[min(var(--media-max-width),100cqw,calc(var(--media-max-height)*var(--media-aspect-ratio)))]" style="--media-aspect-ratio: 0.8506616257088847; --media-max-width: 100cqw; --media-max-height: 100cqh;">
+                <div class="absolute inset-0 transition-[transform,transform-origin] duration-300 ease-out data-touching:transition-none injected" style="transform: scale(1); transform-origin: 0px 0px;">
+                  <img alt="Image" class="absolute inset-0 size-full object-contain select-none" fetchpriority="high" sizes="min(117.56vw, 100.00vh)" srcset="https://pbs.twimg.com/media/HZfjkQBaEAAmun2?format=jpg&amp;name=small 680w, https://pbs.twimg.com/media/HZfjkQBaEAAmun2?format=jpg&amp;name=medium 1200w, https://pbs.twimg.com/media/HZfjkQBaEAAmun2?format=jpg&amp;name=large 2048w" src="https://pbs.twimg.com/media/HZfjkQBaEAAmun2?format=jpg&amp;name=large">
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="flex h-full w-full min-w-0 shrink-0 flex-col outline-none" role="listitem" aria-hidden="true" inert="">
+            <div class="relative flex min-h-0 flex-1 items-center justify-center [container-type:size]">
+              <div class="relative aspect-(--media-aspect-ratio) w-[min(var(--media-max-width),100cqw,calc(var(--media-max-height)*var(--media-aspect-ratio)))]" style="--media-aspect-ratio: 0.8506616257088847; --media-max-width: 100cqw; --media-max-height: 100cqh;">
+                <div class="absolute inset-0 transition-[transform,transform-origin] duration-300 ease-out data-touching:transition-none injected" style="transform: scale(1); transform-origin: 0px 0px;">
+                  <img alt="Image" class="absolute inset-0 size-full object-contain select-none" fetchpriority="auto" sizes="min(117.56vw, 100.00vh)" srcset="https://pbs.twimg.com/media/HZfjkQEasAAj89H?format=jpg&amp;name=small 680w, https://pbs.twimg.com/media/HZfjkQEasAAj89H?format=jpg&amp;name=medium 1200w, https://pbs.twimg.com/media/HZfjkQEasAAj89H?format=jpg&amp;name=large 2048w" src="https://pbs.twimg.com/media/HZfjkQEasAAj89H?format=jpg&amp;name=large">
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="absolute start-0 top-0 cursor-pointer p-3">
+      <button type="button" aria-label="Close"><svg data-icon="icon-close-md" viewBox="0 0 24 24"></svg></button>
+    </div>
+    <div class="absolute end-0 top-0 p-3">
+      <button type="button" aria-expanded="false" aria-label="View post"><svg data-icon="icon-double-chevron-left" viewBox="0 0 24 24"></svg></button>
+    </div>
+  </div>
+</div>
+`
+
 const ARTICLE_1_HTML = `
 <article class="flex flex-col gap-1" role="none">
   <div class="flex gap-2">
@@ -89,43 +128,9 @@ const ARTICLE_2_HTML = `
 </article>
 `
 
-function buildMultiSlideLightbox(
-  mediaIds: string[],
-  translateExpr = 'calc(0% + var(--pager-drag-offset, 0px))'
-): string {
-  const slides = mediaIds
-    .map(
-      id => `
-      <div class="flex h-full w-full min-w-0 shrink-0 flex-col outline-none" tabindex="-1">
-        <div class="relative flex min-h-0 flex-1 items-center justify-center [container-type:size]">
-          <div class="relative aspect-(--media-aspect-ratio)" style="--media-aspect-ratio: 0.75; --media-max-width: 100cqw; --media-max-height: 100cqh;">
-            <div class="absolute inset-0" style="transform: scale(1); transform-origin: 0px 0px;">
-              <img alt="图像" class="absolute inset-0 size-full object-contain select-none" fetchpriority="high" srcset="https://pbs.twimg.com/media/${id}?format=jpg&amp;name=small 680w, https://pbs.twimg.com/media/${id}?format=jpg&amp;name=large 2048w, https://pbs.twimg.com/media/${id}?format=jpg&amp;name=4096x4096 4096w" src="https://pbs.twimg.com/media/${id}?format=jpg&amp;name=large">
-            </div>
-          </div>
-        </div>
-      </div>`
-    )
-    .join('')
-
-  return `
-    <div id="multi-lightbox" class="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-      <div class="relative flex min-h-0 flex-col flex-1">
-        <div class="relative flex h-full w-full touch-none overflow-hidden">
-          <div id="pager-track" class="flex h-full w-full min-w-0" style="transform: translateX(${translateExpr});">
-            ${slides}
-          </div>
-        </div>
-      </div>
-      <div class="absolute start-0 top-0 cursor-pointer p-3">
-        <button type="button" aria-label="关闭"><svg data-icon="icon-close-md" viewBox="0 0 24 24"></svg></button>
-      </div>
-    </div>
-  `
-}
-
 let bundleDir = ''
 let bundleCode = ''
+let carouselBundleCode = ''
 
 test.beforeAll(async () => {
   const { build } = await import('vite')
@@ -144,6 +149,22 @@ test.beforeAll(async () => {
     }
   })
   bundleCode = await readFile(path.join(bundleDir, 'fixture.js'), 'utf8')
+
+  const carouselDir = path.join(bundleDir, 'carousel')
+  await build({
+    configFile: false,
+    logLevel: 'error',
+    build: {
+      outDir: carouselDir,
+      lib: {
+        entry: path.resolve('src/content/x/image/carousel.ts'),
+        formats: ['iife'],
+        name: 'XCarouselFixture',
+        fileName: () => 'carousel.js'
+      }
+    }
+  })
+  carouselBundleCode = await readFile(path.join(carouselDir, 'carousel.js'), 'utf8')
 })
 
 test.afterAll(async () => {
@@ -261,7 +282,7 @@ test('respects configured suffixes when picking candidate URL from lightbox srcs
   await page.evaluate(() => (window as any).XAutoDownloadFixture.stopImageObserver())
 })
 
-test('multi-slide lightbox downloads only the active slide and tracks pager transitions', async ({
+test('multi-slide carousel lightbox downloads ALL slides (including aria-hidden/inert slides) and lazily added slides', async ({
   page
 }) => {
   const downloads = await setupXPage(page)
@@ -274,54 +295,42 @@ test('multi-slide lightbox downloads only the active slide and tracks pager tran
     api.startImageObserver()
   })
 
-  await page.evaluate(
-    html => {
-      document.body.insertAdjacentHTML('beforeend', html)
-    },
-    buildMultiSlideLightbox(['SlideOne0000001', 'SlideTwo0000002', 'SlideThr0000003'])
-  )
+  await page.evaluate(html => {
+    document.body.insertAdjacentHTML('beforeend', html)
+  }, MULTI_CAROUSEL_LIGHTBOX_HTML)
 
-  await expect
-    .poll(() => downloads)
-    .toEqual(['https://pbs.twimg.com/media/SlideOne0000001?format=jpg&name=4096x4096'])
-
-  // Mid-transition non-integer page percentage should not trigger next slide
-  await page.evaluate(() => {
-    const track = document.getElementById('pager-track')!
-    track.style.transform = 'translateX(calc(-45% + var(--pager-drag-offset, 0px)))'
-  })
-  await page.waitForTimeout(100)
-  expect(downloads).toHaveLength(1)
-
-  // Advance to slide 1 (-100%)
-  await page.evaluate(() => {
-    const track = document.getElementById('pager-track')!
-    track.style.transform = 'translateX(calc(-100% + var(--pager-drag-offset, 0px)))'
-  })
   await expect
     .poll(() => downloads)
     .toEqual([
-      'https://pbs.twimg.com/media/SlideOne0000001?format=jpg&name=4096x4096',
-      'https://pbs.twimg.com/media/SlideTwo0000002?format=jpg&name=4096x4096'
+      'https://pbs.twimg.com/media/HZfjkQBaEAAmun2?format=jpg&name=large',
+      'https://pbs.twimg.com/media/HZfjkQEasAAj89H?format=jpg&name=large'
     ])
 
-  // Advance to slide 2 (-200%)
+  // Lazily mounted third slide should also download automatically
   await page.evaluate(() => {
-    const track = document.getElementById('pager-track')!
-    track.style.transform = 'translateX(calc(-200% + var(--pager-drag-offset, 0px)))'
+    const track = document.getElementById('carousel-track')!
+    track.insertAdjacentHTML(
+      'beforeend',
+      `<div class="flex h-full w-full min-w-0 shrink-0 flex-col outline-none" role="listitem" aria-hidden="true" inert="">
+        <div style="--media-aspect-ratio: 1;">
+          <img alt="Image" class="object-contain select-none" srcset="https://pbs.twimg.com/media/LazySlideThree3?format=jpg&amp;name=large 2048w, https://pbs.twimg.com/media/LazySlideThree3?format=jpg&amp;name=4096x4096 4096w" src="https://pbs.twimg.com/media/LazySlideThree3?format=jpg&amp;name=large">
+        </div>
+      </div>`
+    )
   })
+
   await expect
     .poll(() => downloads)
     .toEqual([
-      'https://pbs.twimg.com/media/SlideOne0000001?format=jpg&name=4096x4096',
-      'https://pbs.twimg.com/media/SlideTwo0000002?format=jpg&name=4096x4096',
-      'https://pbs.twimg.com/media/SlideThr0000003?format=jpg&name=4096x4096'
+      'https://pbs.twimg.com/media/HZfjkQBaEAAmun2?format=jpg&name=large',
+      'https://pbs.twimg.com/media/HZfjkQEasAAj89H?format=jpg&name=large',
+      'https://pbs.twimg.com/media/LazySlideThree3?format=jpg&name=4096x4096'
     ])
 
-  // Returning to slide 0 must not duplicate
+  // Re-scanning must not duplicate any slide
   await page.evaluate(() => {
-    const track = document.getElementById('pager-track')!
-    track.style.transform = 'translateX(calc(0% + var(--pager-drag-offset, 0px)))'
+    const api = (window as any).XAutoDownloadFixture
+    api.getAutoDownloadManager().checkForImages(document.body)
   })
   await page.waitForTimeout(100)
   expect(downloads).toHaveLength(3)
@@ -383,7 +392,7 @@ test('supports classic lightbox while excluding compose dialogs, media-grid link
   await page.evaluate(() => (window as any).XAutoDownloadFixture.stopImageObserver())
 })
 
-test('userscript x-auto-download.user.js matches extension filtering and pager behavior', async ({
+test('userscript x-auto-download.user.js matches extension filtering and downloads all carousel slides', async ({
   page
 }) => {
   const downloads: string[] = []
@@ -431,30 +440,71 @@ test('userscript x-auto-download.user.js matches extension filtering and pager b
     .poll(() => downloads)
     .toEqual(['https://pbs.twimg.com/media/HZbItOLaIAA-FhI?format=jpg&name=4096x4096'])
 
-  await page.evaluate(
-    html => {
-      document.body.insertAdjacentHTML('beforeend', html)
-    },
-    buildMultiSlideLightbox(['UserScriptSld01', 'UserScriptSld02'])
-  )
+  await page.evaluate(html => {
+    document.body.insertAdjacentHTML('beforeend', html)
+  }, MULTI_CAROUSEL_LIGHTBOX_HTML)
 
   await expect
     .poll(() => downloads)
     .toEqual([
       'https://pbs.twimg.com/media/HZbItOLaIAA-FhI?format=jpg&name=4096x4096',
-      'https://pbs.twimg.com/media/UserScriptSld01?format=jpg&name=4096x4096'
+      'https://pbs.twimg.com/media/HZfjkQBaEAAmun2?format=jpg&name=large',
+      'https://pbs.twimg.com/media/HZfjkQEasAAj89H?format=jpg&name=large'
     ])
+})
+
+test('carousel overlay does not run idle requestAnimationFrame loops and cleans up on removal', async ({
+  page
+}) => {
+  await page.route('https://**/*', route => {
+    if (route.request().url() === 'https://x.com/home') {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><html><body>
+          <div id="dlg" role="dialog" aria-modal="true" style="width:400px;height:400px;">
+            <div style="position:relative;width:300px;height:300px;">
+              <img id="target-img" style="width:300px;height:300px;" src="https://pbs.twimg.com/media/CarouselPerf001?format=jpg&amp;name=large">
+            </div>
+          </div>
+        </body></html>`
+      })
+    }
+    return route.abort()
+  })
+  await page.goto('https://x.com/home')
+  await page.addScriptTag({ content: carouselBundleCode })
 
   await page.evaluate(() => {
-    const track = document.getElementById('pager-track')!
-    track.style.transform = 'translateX(calc(-100% + var(--pager-drag-offset, 0px)))'
+    const api = (window as any).XCarouselFixture
+    api.observeCarousel()
+    api.scanAndInjectCarousel()
   })
 
-  await expect
-    .poll(() => downloads)
-    .toEqual([
-      'https://pbs.twimg.com/media/HZbItOLaIAA-FhI?format=jpg&name=4096x4096',
-      'https://pbs.twimg.com/media/UserScriptSld01?format=jpg&name=4096x4096',
-      'https://pbs.twimg.com/media/UserScriptSld02?format=jpg&name=4096x4096'
-    ])
+  await expect(page.locator('.x-emoji-overlay-wrapper')).toHaveCount(1)
+
+  // Verify zero idle rAF callbacks over 200ms after injection
+  const idleRafCalls = await page.evaluate(async () => {
+    let count = 0
+    const orig = window.requestAnimationFrame.bind(window)
+    window.requestAnimationFrame = cb => {
+      count++
+      return orig(cb)
+    }
+    await new Promise(resolve => setTimeout(resolve, 200))
+    window.requestAnimationFrame = orig
+    return count
+  })
+  expect(idleRafCalls).toBe(0)
+
+  // Hovering positions and shows the overlay
+  await page.locator('#target-img').hover()
+  await expect(page.locator('.x-emoji-overlay-wrapper')).toHaveClass(/is-visible/)
+  const topVal = await page
+    .locator('.x-emoji-overlay-wrapper')
+    .evaluate(el => (el as HTMLElement).style.top)
+  expect(topVal).toMatch(/^\d+px$/)
+
+  // Removing dialog removes the detached overlay cleanly via observer
+  await page.evaluate(() => document.getElementById('dlg')!.remove())
+  await expect(page.locator('.x-emoji-overlay-wrapper')).toHaveCount(0)
 })

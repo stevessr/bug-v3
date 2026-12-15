@@ -8,9 +8,7 @@ export type { AutoDownloadSettings } from './manager'
 export { AutoDownloadSettingsUI } from './settingsUI'
 export { startImageObserver, stopImageObserver } from './observer'
 export {
-  getActivePagerSlideIndex,
   getImageCandidateUrls,
-  isActivePagerSlide,
   isAutoDownloadTargetImage,
   isFilteredMediaUrl,
   parseSrcsetUrls

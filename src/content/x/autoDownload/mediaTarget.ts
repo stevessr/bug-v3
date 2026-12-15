@@ -1,7 +1,7 @@
 /**
  * X.com 自动下载目标图片识别与候选取值工具
  *
- * 仅允许打开后的媒体大图查看器（Lightbox / Pager）中的当前展示图片触发自动下载，
+ * 仅允许打开后的媒体大图查看器（Lightbox / Pager / Carousel）中的所有展示图片触发自动下载，
  * 排除时间线、推文详情、回复侧栏等 <article> 帖子以及可点击缩略图链接中的图片。
  */
 
@@ -11,7 +11,6 @@ const CLASSIC_MODAL_SELECTOR = '[role="dialog"], [aria-modal="true"]'
 const CLASSIC_MEDIA_VIEWER_SELECTOR =
   '[data-testid="swipe-to-dismiss"], [role="group"][aria-roledescription="carousel"]'
 const AVATAR_SELECTOR = '.x-avatar, [data-post-avatar], [data-testid*="UserAvatar"]'
-const HIDDEN_ANCESTOR_SELECTOR = '[aria-hidden="true"], [inert]'
 const LIGHTBOX_CLOSE_ICON_SELECTOR =
   ':scope > div > button svg[data-icon="icon-close-md"], :scope > button svg[data-icon="icon-close-md"]'
 
@@ -56,90 +55,22 @@ function hasLightboxChrome(start: Element, maxDepth = 8): boolean {
 }
 
 /**
- * 从新版 X.com Pager 轨道元素的 inline transform 中解析当前激活的幻灯片索引
- * 例：`transform: translateX(calc(-100% + var(--pager-drag-offset, 0px)))` -> 1
- */
-export function getActivePagerSlideIndex(pagerTrack: HTMLElement): number | null {
-  const transform = pagerTrack.style.transform || pagerTrack.getAttribute('style') || ''
-
-  const percentMatch = transform.match(/translateX\(\s*(?:calc\(\s*)?([+-]?\d+(?:\.\d+)?)%/i)
-  if (percentMatch) {
-    const pct = Number(percentMatch[1])
-    if (!Number.isFinite(pct)) return null
-    const roundedMultiple = Math.round(pct / 100) * 100
-    // 若处于非整页百分比（过渡中间态），暂不判定
-    if (Math.abs(pct - roundedMultiple) >= 1) return null
-    return Math.round(Math.abs(pct) / 100)
-  }
-
-  if (
-    /translateX\(\s*(?:calc\(\s*)?0(?:px)?(?:\s*[+)]|\s*$)/i.test(transform) ||
-    /translateX\(\s*(?:calc\(\s*)?var\(--pager-drag-offset/i.test(transform)
-  ) {
-    return 0
-  }
-
-  return null
-}
-
-/**
- * 判断图片是否位于 Pager 当前展示的幻灯片中
- */
-export function isActivePagerSlide(img: HTMLImageElement, pagerTrack: HTMLElement): boolean {
-  const slides = Array.from(pagerTrack.children)
-  if (slides.length <= 1) return true
-
-  let slide: Element | null = img
-  while (slide && slide.parentElement !== pagerTrack) {
-    slide = slide.parentElement
-  }
-  if (!slide) return false
-
-  const slideIndex = slides.indexOf(slide)
-  if (slideIndex < 0) return false
-
-  const activeIndex = getActivePagerSlideIndex(pagerTrack)
-  if (activeIndex !== null) {
-    return slideIndex === activeIndex
-  }
-
-  // 若 transform 已含百分比但处于非整页过渡态，避免误触发
-  const transform = pagerTrack.style.transform || pagerTrack.getAttribute('style') || ''
-  if (/translateX\(\s*(?:calc\(\s*)?[+-]?\d+(?:\.\d+)?%/i.test(transform)) {
-    return false
-  }
-
-  // 无法从百分比解析时，回退到视口几何位置判断
-  const viewport = pagerTrack.parentElement
-  if (viewport) {
-    const vpRect = viewport.getBoundingClientRect()
-    const slideRect = slide.getBoundingClientRect()
-    if (vpRect.width > 0 && slideRect.width > 0) {
-      const centerX = slideRect.left + slideRect.width / 2
-      return centerX >= vpRect.left && centerX <= vpRect.right
-    }
-  }
-
-  return slideIndex === 0
-}
-
-/**
- * 判断 <img> 是否属于应该触发自动下载的 X.com 媒体大图查看器图片
+ * 判断 <img> 是否属于应该触发自动下载的 X.com 媒体大图查看器图片。
+ * 多图轮播中的非当前页 slide 通常带有 aria-hidden="true" 与 inert=""，
+ * 为确保同一条多图帖打开查看大图时所有图片都能自动下载，这里不跳过轮播内的这些 slide。
  */
 export function isAutoDownloadTargetImage(img: HTMLImageElement): boolean {
   if (!img || !img.isConnected) return false
 
-  // 严格排除帖子正文 / 时间线 / 侧栏回复 <article>、可点击缩略图 <a>、头像与隐藏元素
+  // 严格排除帖子正文 / 时间线 / 侧栏回复 <article>、可点击缩略图 <a>、附件区与头像
   if (img.closest('article')) return false
   if (img.closest('a')) return false
   if (img.closest('[id$="-attachments"]')) return false
   if (img.closest(AVATAR_SELECTOR)) return false
-  if (img.closest(HIDDEN_ANCESTOR_SELECTOR)) return false
 
-  // 路径 1：新版 X.com Base UI / Tailwind 媒体 Pager 查看器
-  const pagerTrack = img.closest(PAGER_TRACK_SELECTOR) as HTMLElement | null
+  // 路径 1：新版 X.com Base UI / Tailwind 媒体 Pager / Carousel 查看器（单图与多图全部下载）
+  const pagerTrack = img.closest(PAGER_TRACK_SELECTOR)
   if (pagerTrack) {
-    if (!isActivePagerSlide(img, pagerTrack)) return false
     const inMediaFrame = Boolean(img.closest(MEDIA_FRAME_SELECTOR))
     const isViewerImg =
       img.classList.contains('object-contain') && img.classList.contains('select-none')
@@ -148,14 +79,15 @@ export function isAutoDownloadTargetImage(img: HTMLImageElement): boolean {
     }
   }
 
-  // 路径 2：新版单图查看器（包含 --media-aspect-ratio 且位于 Lightbox 关闭栏 / 对话框内）
+  // 路径 2：新版媒体查看器（包含 --media-aspect-ratio 且位于 Lightbox 关闭栏 / 对话框内）
   const mediaFrame = img.closest(MEDIA_FRAME_SELECTOR)
   if (mediaFrame && hasLightboxChrome(mediaFrame)) {
     return true
   }
 
-  // 路径 3：旧版 X.com Lightbox（[role="dialog"] + swipe-to-dismiss / carousel）
-  if (img.closest(CLASSIC_MODAL_SELECTOR) && img.closest(CLASSIC_MEDIA_VIEWER_SELECTOR)) {
+  // 路径 3：旧版 / ARIA 轮播 Lightbox（[role="dialog"] 或关闭按钮壳层 + swipe-to-dismiss / carousel）
+  const classicViewer = img.closest(CLASSIC_MEDIA_VIEWER_SELECTOR)
+  if (classicViewer && (img.closest(CLASSIC_MODAL_SELECTOR) || hasLightboxChrome(classicViewer))) {
     return true
   }
 

@@ -203,6 +203,8 @@ export class AutoDownloadManager {
   private settings: AutoDownloadSettings = { ...DEFAULT_SETTINGS }
   private history: Map<string, number> = new Map()
   private initialized = false
+  private historySaveInFlight: Promise<void> | null = null
+  private historySaveDirty = false
 
   async init(): Promise<void> {
     if (this.initialized) return
@@ -240,12 +242,27 @@ export class AutoDownloadManager {
     }
   }
 
-  private async saveHistory(): Promise<void> {
-    try {
-      localStorage.setItem(HISTORY_KEY, await encodeHistory(this.history))
-    } catch (error) {
-      console.warn('[AutoDownloadManager] Failed to save history:', error)
+  private saveHistory(): Promise<void> {
+    if (this.historySaveInFlight) {
+      this.historySaveDirty = true
+      return this.historySaveInFlight
     }
+
+    const flush = async () => {
+      try {
+        do {
+          this.historySaveDirty = false
+          localStorage.setItem(HISTORY_KEY, await encodeHistory(this.history))
+        } while (this.historySaveDirty)
+      } catch (error) {
+        console.warn('[AutoDownloadManager] Failed to save history:', error)
+      } finally {
+        this.historySaveInFlight = null
+      }
+    }
+
+    this.historySaveInFlight = flush()
+    return this.historySaveInFlight
   }
 
   private cleanExpiredHistory(): void {
@@ -350,6 +367,7 @@ export class AutoDownloadManager {
    */
   checkImage(img: HTMLImageElement): void {
     if (!this.settings.enableAutoDownload) return
+    if (!img.getAttribute('src') && !img.getAttribute('srcset') && !img.src) return
     if (!isAutoDownloadTargetImage(img)) return
 
     const candidates = getImageCandidateUrls(img, normalizeUrl)
@@ -370,9 +388,10 @@ export class AutoDownloadManager {
       return
     }
 
-    // 跳过帖子正文 <article> 子树，避免在滚动时间线时做无谓扫描
-    if (root instanceof Element && (root.tagName === 'ARTICLE' || root.closest('article'))) {
-      return
+    if (root instanceof Element) {
+      // 跳过叶子节点与帖子正文 <article> 子树，避免滚动或计数器刷新时做无谓扫描
+      if (root.childElementCount === 0) return
+      if (root.tagName === 'ARTICLE' || root.closest('article')) return
     }
 
     const imgs = root.querySelectorAll('img')
