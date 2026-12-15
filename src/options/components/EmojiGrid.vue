@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { ComponentPublicInstance } from 'vue'
 import { ref } from 'vue'
 
 import QuickTagEditor from './QuickTagEditor.vue'
@@ -48,23 +47,12 @@ const handleEmojiDrop = (index: number, event: DragEvent) => {
   emit('emojiDrop', props.groupId, index, event)
 }
 
-const addEmojiTouchEvents = (_element: HTMLElement, _emoji: Emoji, _index: number) => {
-  // 由父组件通过 TouchDragHandler 处理
+const handleEditEmoji = (emoji: Emoji, groupId: string, index: number) => {
+  emit('editEmoji', emoji, groupId, index)
 }
 
-const resolveElement = (el: Element | ComponentPublicInstance | null): Element | null => {
-  if (!el) return null
-  if (el instanceof Element) return el
-  return el.$el instanceof Element ? el.$el : null
-}
-
-const handleEmojiRef = (
-  el: Element | ComponentPublicInstance | null,
-  emoji: Emoji,
-  index: number
-) => {
-  const element = resolveElement(el)
-  if (element instanceof HTMLElement) addEmojiTouchEvents(element, emoji, index)
+const handleRemoveEmoji = (groupId: string, index: number) => {
+  emit('removeEmoji', groupId, index)
 }
 
 const getEmojiImageSrc = (emoji: Emoji) => {
@@ -86,7 +74,6 @@ const getEmojiImageSrc = (emoji: Emoji) => {
         @dragstart="handleEmojiDragStart(emoji, index, $event)"
         @dragover.prevent
         @drop="handleEmojiDrop(index, $event)"
-        :ref="el => handleEmojiRef(el, emoji, index)"
       >
         <EmojiCard
           :emoji="emoji"
@@ -94,8 +81,8 @@ const getEmojiImageSrc = (emoji: Emoji) => {
           :index="index"
           :image-src="getEmojiImageSrc(emoji)"
           @quick-tag="openQuickTagEditor"
-          @edit="(e, g, i) => emit('editEmoji', e, g, i)"
-          @remove="(g, i) => emit('removeEmoji', g, i)"
+          @edit="handleEditEmoji"
+          @remove="handleRemoveEmoji"
         />
       </div>
     </div>

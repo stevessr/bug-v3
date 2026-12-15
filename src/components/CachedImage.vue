@@ -25,6 +25,90 @@ const loadImageCache = () => {
   return imageCacheModulePromise
 }
 
+// 共享 IntersectionObserver：所有 CachedImage 复用单一观察者，避免大网格首屏触发海量 IDB/网络风暴
+const visibilityCallbacks = new WeakMap<Element, () => void>()
+let sharedVisibilityObserver: IntersectionObserver | null = null
+
+const getSharedVisibilityObserver = (): IntersectionObserver | null => {
+  if (typeof IntersectionObserver === 'undefined') return null
+  if (!sharedVisibilityObserver) {
+    sharedVisibilityObserver = new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const callback = visibilityCallbacks.get(entry.target)
+          visibilityCallbacks.delete(entry.target)
+          sharedVisibilityObserver?.unobserve(entry.target)
+          callback?.()
+        }
+      },
+      { rootMargin: '250px 0px', threshold: 0 }
+    )
+  }
+  return sharedVisibilityObserver
+}
+
+const observeOnceVisible = (el: Element, callback: () => void) => {
+  const observer = getSharedVisibilityObserver()
+  if (!observer) {
+    callback()
+    return
+  }
+  visibilityCallbacks.set(el, callback)
+  observer.observe(el)
+}
+
+const unobserveVisibility = (el: Element | null) => {
+  if (!el) return
+  if (visibilityCallbacks.has(el)) {
+    visibilityCallbacks.delete(el)
+    sharedVisibilityObserver?.unobserve(el)
+  }
+}
+
+// 并发限流队列：防止快速滚动数百张表情时同时发起上百个 IDB/fetch 请求
+const MAX_CONCURRENT_CACHE_LOADS = 8
+let activeCacheLoads = 0
+const cacheLoadQueue: Array<() => void> = []
+
+const runWithCacheConcurrency = <T,>(
+  task: () => Promise<T>,
+  isStale: () => boolean
+): Promise<T | undefined> => {
+  if (isStale()) return Promise.resolve(undefined)
+  return new Promise<T | undefined>((resolve, reject) => {
+    const start = async () => {
+      if (isStale()) {
+        resolve(undefined)
+        drainCacheQueue()
+        return
+      }
+      activeCacheLoads++
+      try {
+        resolve(await task())
+      } catch (err) {
+        reject(err)
+      } finally {
+        activeCacheLoads--
+        drainCacheQueue()
+      }
+    }
+
+    if (activeCacheLoads < MAX_CONCURRENT_CACHE_LOADS) {
+      start()
+    } else {
+      cacheLoadQueue.push(start)
+    }
+  })
+}
+
+const drainCacheQueue = () => {
+  while (activeCacheLoads < MAX_CONCURRENT_CACHE_LOADS && cacheLoadQueue.length > 0) {
+    const next = cacheLoadQueue.shift()
+    next?.()
+  }
+}
+
 const props = defineProps<{
   src: string
   alt?: string
@@ -34,6 +118,7 @@ const props = defineProps<{
 }>()
 
 const emojiStore = useEmojiStore()
+const wrapperRef = ref<HTMLElement | null>(null)
 const displaySrc = ref(props.src)
 const isCached = ref(false)
 const isError = ref(false)
@@ -42,6 +127,7 @@ const isLoading = ref(false)
 let requestVersion = 0
 let isUnmounted = false
 let hasRetriedCache = false
+let hasEnteredViewport = false
 
 // 404 占位图 - 使用 data URI 避免额外请求
 const ERROR_PLACEHOLDER =
@@ -100,50 +186,52 @@ const loadCachedImage = async (
   isError.value = false
 
   try {
-    const { getCachedImage, cacheImage } = await loadImageCache()
-    if (isStale()) return
+    await runWithCacheConcurrency(async () => {
+      const { getCachedImage, cacheImage } = await loadImageCache()
+      if (isStale()) return
 
-    // 先尝试从缓存获取
-    const cachedUrl = await getCachedImage(url)
-    if (isStale()) return
-    if (cachedUrl) {
-      displaySrc.value = cachedUrl
-      isCached.value = true
-      isError.value = false
+      // 先尝试从缓存获取
+      const cachedUrl = await getCachedImage(url)
+      if (isStale()) return
+      if (cachedUrl) {
+        displaySrc.value = cachedUrl
+        isCached.value = true
+        isError.value = false
+        isLoading.value = false
+        return
+      }
+
+      // 缓存未命中，尝试缓存图片
+      const blobUrl = await cacheImage(url)
+      if (isStale()) return
+      if (blobUrl) {
+        displaySrc.value = blobUrl
+        isCached.value = true
+        isError.value = false
+        isLoading.value = false
+        return
+      }
+
+      // 缓存失败
       isLoading.value = false
-      return
-    }
+      const forceCache = options.forceCache ?? false
+      const fallbackToSource = options.fallbackToSource ?? !forceCache
 
-    // 缓存未命中，尝试缓存图片
-    const blobUrl = await cacheImage(url)
-    if (isStale()) return
-    if (blobUrl) {
-      displaySrc.value = blobUrl
-      isCached.value = true
-      isError.value = false
-      isLoading.value = false
-      return
-    }
-
-    // 缓存失败
-    isLoading.value = false
-    const forceCache = options.forceCache ?? false
-    const fallbackToSource = options.fallbackToSource ?? !forceCache
-
-    if (forceCache) {
-      // 强制缓存模式：显示 404 占位图
-      displaySrc.value = ERROR_PLACEHOLDER
-      isError.value = true
-      isCached.value = false
-    } else if (fallbackToSource) {
-      // 非强制模式：回退到原始 URL
-      displaySrc.value = url
-      isCached.value = false
-    } else {
-      displaySrc.value = ERROR_PLACEHOLDER
-      isError.value = true
-      isCached.value = false
-    }
+      if (forceCache) {
+        // 强制缓存模式：显示 404 占位图
+        displaySrc.value = ERROR_PLACEHOLDER
+        isError.value = true
+        isCached.value = false
+      } else if (fallbackToSource) {
+        // 非强制模式：回退到原始 URL
+        displaySrc.value = url
+        isCached.value = false
+      } else {
+        displaySrc.value = ERROR_PLACEHOLDER
+        isError.value = true
+        isCached.value = false
+      }
+    }, isStale)
   } catch {
     if (isStale()) return
     isLoading.value = false
@@ -226,6 +314,46 @@ const handleImageError = async () => {
   isError.value = true
 }
 
+const scheduleSourceLoad = (url: string) => {
+  unobserveVisibility(wrapperRef.value)
+
+  if (!url) {
+    displaySrc.value = ''
+    return
+  }
+
+  if (url.startsWith('blob:') || url.startsWith('data:')) {
+    displaySrc.value = url
+    isLoading.value = false
+    return
+  }
+
+  const forceCache = shouldForceCache(url)
+  const preferCache = shouldUseCache(url) && (forceCache || isExtensionPage())
+  if (!preferCache) {
+    displaySrc.value = url
+    return
+  }
+
+  const triggerCacheLoad = () => {
+    if (isUnmounted || url !== props.src) return
+    hasEnteredViewport = true
+    void loadCachedImage(url, {
+      forceCache,
+      fallbackToSource: !forceCache
+    })
+  }
+
+  if (props.loading === 'eager' || hasEnteredViewport || !wrapperRef.value) {
+    triggerCacheLoad()
+    return
+  }
+
+  // 离屏懒加载：暂不设置原始 src 避免绕过 IndexedDB，等待进入视口附近（250px）后再触发缓存加载
+  displaySrc.value = ''
+  observeOnceVisible(wrapperRef.value, triggerCacheLoad)
+}
+
 // 监听 src 变化
 watch(
   () => props.src,
@@ -236,21 +364,7 @@ watch(
     isError.value = false
     isLoading.value = false
 
-    if (!newSrc) {
-      displaySrc.value = ''
-      return
-    }
-
-    const forceCache = shouldForceCache(newSrc)
-    const preferCache = shouldUseCache(newSrc) && (forceCache || isExtensionPage())
-    if (preferCache) {
-      loadCachedImage(newSrc, {
-        forceCache,
-        fallbackToSource: !forceCache
-      })
-    } else {
-      displaySrc.value = newSrc
-    }
+    scheduleSourceLoad(newSrc)
   },
   { immediate: false }
 )
@@ -258,24 +372,19 @@ watch(
 // 初始加载
 onMounted(() => {
   if (props.src) {
-    const forceCache = shouldForceCache(props.src)
-    const preferCache = shouldUseCache(props.src) && (forceCache || isExtensionPage())
-    if (preferCache) {
-      loadCachedImage(props.src, { forceCache, fallbackToSource: !forceCache })
-    } else {
-      displaySrc.value = props.src
-    }
+    scheduleSourceLoad(props.src)
   }
 })
 
 onBeforeUnmount(() => {
   isUnmounted = true
   requestVersion++
+  unobserveVisibility(wrapperRef.value)
 })
 </script>
 
 <template>
-  <div class="cached-image-wrapper" :class="$props.class">
+  <div ref="wrapperRef" class="cached-image-wrapper" :class="$props.class">
     <!-- Loading spinner -->
     <div v-if="isLoading" class="cached-image-loading">
       <svg class="cached-image-spinner" viewBox="0 0 24 24">
