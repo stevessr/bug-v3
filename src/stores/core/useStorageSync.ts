@@ -49,14 +49,16 @@ export function useStorageSync({
   // Debounce timer to coalesce multiple rapid change events
   let externalChangeTimer: NodeJS.Timeout | null = null
   const EXTERNAL_CHANGE_DEBOUNCE_MS = 500
+  // 合并防抖窗口内的全部变更键，避免后到的事件覆盖丢弃前序键
+  let pendingExternalChanges: Record<string, chrome.storage.StorageChange> = {}
   // Flag to suppress storage change events when we're processing runtime messages
   let isProcessingRuntimeMessage = false
   let runtimeMessageListenerRegistered = false
 
   /**
-   * 处理单个分组的变更
+   * 解码/读取单个分组变更（不直接替换 groups.value，由批量处理器一次性提交）
    */
-  const handleGroupChange = async (
+  const resolveGroupChange = async (
     groupId: string,
     change: chrome.storage.StorageChange
   ): Promise<EmojiGroup | null> => {
@@ -87,10 +89,7 @@ export function useStorageSync({
       }
     }
 
-    // 分组被删除
     if (newGroup == null) {
-      groups.value = groups.value.filter(g => g.id !== groupId)
-      log.info('Removed group from store due to external change', groupId)
       return null
     }
 
@@ -107,20 +106,6 @@ export function useStorageSync({
       }
     } catch {
       // 忽略规范化错误
-    }
-
-    // 更新或插入分组
-    if (newGroup) {
-      const targetId = newGroup.id
-      const idx = groups.value.findIndex(g => g.id === targetId)
-      if (idx !== -1) {
-        const merged = { ...groups.value[idx], ...newGroup }
-        groups.value = [...groups.value.slice(0, idx), merged, ...groups.value.slice(idx + 1)]
-        log.info('Updated group in-place from external change', targetId)
-      } else {
-        groups.value = [...groups.value, newGroup]
-        log.info('Inserted new group from external change', targetId)
-      }
     }
 
     return newGroup
@@ -151,49 +136,61 @@ export function useStorageSync({
   }
 
   /**
-   * 处理分组索引变更
+   * 处理分组索引变更（基于传入数组返回新数组，由批量处理器一次性提交）
    */
-  const handleGroupIndexChange = async (): Promise<void> => {
+  const applyGroupIndexChange = async (
+    currentGroups: EmojiGroup[]
+  ): Promise<{ nextGroups: EmojiGroup[]; changed: boolean }> => {
     try {
       const index = await storage.getEmojiGroupIndex()
       log.info('Processing GROUP_INDEX change:', index)
 
-      if (!Array.isArray(index) || !index.length) return
+      if (!Array.isArray(index) || !index.length) {
+        return { nextGroups: currentGroups, changed: false }
+      }
 
+      const workingGroups = [...currentGroups]
       // 检查是否有新分组需要加载
-      const existingIds = new Set(groups.value.map(g => g.id))
-      const newGroupIds = index.filter(entry => !existingIds.has(entry.id))
+      const existingIds = new Set(workingGroups.map(g => g.id))
+      const newGroupEntries = index.filter(entry => !existingIds.has(entry.id))
 
-      // 加载新分组
-      if (newGroupIds.length > 0) {
+      // 并行加载新分组
+      if (newGroupEntries.length > 0) {
         log.info(
           'Loading new groups from index:',
-          newGroupIds.map(e => e.id)
+          newGroupEntries.map(e => e.id)
         )
-        for (const entry of newGroupIds) {
-          try {
-            const newGroup = await storage.getEmojiGroup(entry.id)
-            if (newGroup) {
-              groups.value.push({ ...newGroup, order: entry.order })
-              log.info('Loaded new group:', entry.id, 'emojis:', newGroup.emojis?.length ?? 0)
+        const loaded = await Promise.all(
+          newGroupEntries.map(async entry => {
+            try {
+              const newGroup = await storage.getEmojiGroup(entry.id)
+              return newGroup ? { ...newGroup, order: entry.order } : null
+            } catch {
+              log.warn('Failed to load new group:', entry.id)
+              return null
             }
-          } catch {
-            log.warn('Failed to load new group:', entry.id)
+          })
+        )
+        for (const group of loaded) {
+          if (group) {
+            workingGroups.push(group)
+            log.info('Loaded new group:', group.id, 'emojis:', group.emojis?.length ?? 0)
           }
         }
       }
 
       // 按索引重新排序
       const orderMap = new Map(index.map((i: { id: string; order: number }) => [i.id, i.order]))
-      const reordered = [...groups.value].sort((a, b) => {
+      workingGroups.sort((a, b) => {
         const oa = orderMap.get(a.id) ?? a.order ?? 0
         const ob = orderMap.get(b.id) ?? b.order ?? 0
         return oa - ob
       })
-      groups.value = reordered.map((g, idx) => ({ ...g, order: idx }))
+      const reordered = workingGroups.map((g, idx) => ({ ...g, order: idx }))
       log.info('Reordered groups from external group index')
+      return { nextGroups: reordered, changed: true }
     } catch {
-      // 忽略错误
+      return { nextGroups: currentGroups, changed: false }
     }
   }
 
@@ -261,36 +258,96 @@ export function useStorageSync({
   }
 
   /**
-   * 处理存储变更事件的分派器
+   * 处理存储变更事件的分派器（合并所有分组变更后仅触发一次 shallowRef 替换）
    */
   const processStorageChanges = async (
     changes: { [key: string]: chrome.storage.StorageChange },
     keys: string[]
   ): Promise<void> => {
+    const groupKeys = keys.filter(k => k.startsWith(STORAGE_KEYS.GROUP_PREFIX))
+    const hasIndexChange = keys.includes(STORAGE_KEYS.GROUP_INDEX)
+
     const previousGroups = new Map<string, EmojiGroup | null>()
-    if (hasIndexCallbacks) {
-      for (const key of keys) {
-        if (!key.startsWith(STORAGE_KEYS.GROUP_PREFIX)) continue
-        const groupId = key.replace(STORAGE_KEYS.GROUP_PREFIX, '')
-        const existing = groups.value.find(g => g.id === groupId) || null
-        previousGroups.set(groupId, existing)
+    if (hasIndexCallbacks && groupKeys.length > 0) {
+      const byId = new Map(groups.value.map(g => [g.id, g]))
+      for (const key of groupKeys) {
+        const groupId = key.slice(STORAGE_KEYS.GROUP_PREFIX.length)
+        previousGroups.set(groupId, byId.get(groupId) || null)
       }
     }
 
-    // 按 key 类型分派处理
+    // 并行解码所有变更的分组
+    let nextGroups = groups.value
+    let groupsMutated = false
+
+    if (groupKeys.length > 0) {
+      const resolvedEntries = await Promise.all(
+        groupKeys.map(async key => {
+          const groupId = key.slice(STORAGE_KEYS.GROUP_PREFIX.length)
+          try {
+            const updatedGroup = await resolveGroupChange(groupId, changes[key])
+            return { groupId, updatedGroup, failed: false }
+          } catch (err) {
+            log.error('Error processing external key', key, err)
+            return { groupId, updatedGroup: null, failed: true }
+          }
+        })
+      )
+
+      let workingGroups = [...groups.value]
+      const indexById = new Map<string, number>()
+      workingGroups.forEach((g, idx) => indexById.set(g.id, idx))
+
+      for (const { groupId, updatedGroup, failed } of resolvedEntries) {
+        if (failed) continue
+        if (updatedGroup == null) {
+          if (indexById.has(groupId)) {
+            workingGroups = workingGroups.filter(g => g.id !== groupId)
+            indexById.clear()
+            workingGroups.forEach((g, idx) => indexById.set(g.id, idx))
+            groupsMutated = true
+            log.info('Removed group from store due to external change', groupId)
+          }
+        } else {
+          const targetId = updatedGroup.id
+          const existingIdx = indexById.get(targetId)
+          if (existingIdx !== undefined) {
+            workingGroups[existingIdx] = { ...workingGroups[existingIdx], ...updatedGroup }
+            log.info('Updated group in-place from external change', targetId)
+          } else {
+            indexById.set(targetId, workingGroups.length)
+            workingGroups.push(updatedGroup)
+            log.info('Inserted new group from external change', targetId)
+          }
+          groupsMutated = true
+        }
+        applyGroupDiff(previousGroups.get(groupId) || null, updatedGroup)
+      }
+
+      if (groupsMutated) {
+        nextGroups = workingGroups
+      }
+    }
+
+    if (hasIndexChange) {
+      const indexResult = await applyGroupIndexChange(nextGroups)
+      if (indexResult.changed) {
+        nextGroups = indexResult.nextGroups
+        groupsMutated = true
+      }
+    }
+
+    if (groupsMutated) {
+      groups.value = nextGroups
+    }
+
+    // 处理设置与收藏夹变更
     for (const key of keys) {
       try {
-        if (key.startsWith(STORAGE_KEYS.GROUP_PREFIX)) {
-          const groupId = key.replace(STORAGE_KEYS.GROUP_PREFIX, '')
-          const updatedGroup = await handleGroupChange(groupId, changes[key])
-          const previousGroup = previousGroups.get(groupId) || null
-          applyGroupDiff(previousGroup, updatedGroup)
-        } else if (key === STORAGE_KEYS.SETTINGS) {
+        if (key === STORAGE_KEYS.SETTINGS) {
           await handleSettingsChange(changes[key])
         } else if (key === STORAGE_KEYS.FAVORITES) {
           await handleFavoritesChange(changes[key])
-        } else if (key === STORAGE_KEYS.GROUP_INDEX) {
-          await handleGroupIndexChange()
         }
       } catch (err) {
         log.error('Error processing external key', key, err)
@@ -385,13 +442,26 @@ export function useStorageSync({
           // Update tracked timestamp conservatively (use now if none provided)
           lastExternalChangeTs = maxIncomingTs || Date.now()
 
-          // Debounce and coalesce multiple notifications
+          // 合并防抖窗口内的所有相关变更，避免后到达的事件丢弃前序已排队的 key
+          for (const key of changedKeys) {
+            if (
+              key === STORAGE_KEYS.SETTINGS ||
+              key === STORAGE_KEYS.FAVORITES ||
+              key === STORAGE_KEYS.GROUP_INDEX ||
+              key.startsWith(STORAGE_KEYS.GROUP_PREFIX)
+            ) {
+              pendingExternalChanges[key] = changes[key]
+            }
+          }
+
           if (externalChangeTimer) clearTimeout(externalChangeTimer)
-          // Capture the changes for processing inside debounce
-          const capturedChanges = changes
-          const capturedKeys = changedKeys
           externalChangeTimer = setTimeout(async () => {
             externalChangeTimer = null
+            const capturedChanges = pendingExternalChanges
+            pendingExternalChanges = {}
+            const capturedKeys = Object.keys(capturedChanges)
+            if (capturedKeys.length === 0) return
+
             isUpdatingFromStorage = true
             try {
               log.info('Applying external storage update - processing relevant keys', capturedKeys)

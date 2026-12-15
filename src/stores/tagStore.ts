@@ -26,14 +26,18 @@ function cleanTag(tag: string): string {
 export function useTagStore(options: TagStoreOptions) {
   const { groups, selectedTags, saveControl } = options
 
-  // --- Helper to find emoji by ID ---
-  const findEmojiInGroups = (emojiId: string): Emoji | undefined => {
+  // --- Helper to find emoji and its owning group by ID ---
+  const findEmojiWithGroup = (emojiId: string): { emoji: Emoji; group: EmojiGroup } | undefined => {
     for (const group of groups.value) {
       const emojis = group.emojis || []
       const emoji = emojis.find(e => e && e.id === emojiId)
-      if (emoji) return emoji
+      if (emoji) return { emoji, group }
     }
     return undefined
+  }
+
+  const findEmojiInGroups = (emojiId: string): Emoji | undefined => {
+    return findEmojiWithGroup(emojiId)?.emoji
   }
 
   // --- Tag Operations ---
@@ -45,8 +49,9 @@ export function useTagStore(options: TagStoreOptions) {
     const cleaned = cleanTag(tag)
     if (!cleaned) return false
 
-    const emoji = findEmojiInGroups(emojiId)
-    if (!emoji) return false
+    const found = findEmojiWithGroup(emojiId)
+    if (!found) return false
+    const { emoji, group } = found
 
     if (!emoji.tags) {
       emoji.tags = []
@@ -54,6 +59,8 @@ export function useTagStore(options: TagStoreOptions) {
 
     if (!emoji.tags.includes(cleaned)) {
       emoji.tags.push(cleaned)
+      saveControl.onTagsAdded?.([cleaned])
+      saveControl.markGroupDirty?.(group.id)
       saveControl.maybeSave()
       return true
     }
@@ -65,12 +72,14 @@ export function useTagStore(options: TagStoreOptions) {
    */
   const removeTagFromEmoji = (emojiId: string, tag: string): boolean => {
     const cleaned = cleanTag(tag)
-    const emoji = findEmojiInGroups(emojiId)
+    const found = findEmojiWithGroup(emojiId)
 
-    if (emoji?.tags) {
-      const index = emoji.tags.indexOf(cleaned)
+    if (found?.emoji.tags) {
+      const index = found.emoji.tags.indexOf(cleaned)
       if (index !== -1) {
-        emoji.tags.splice(index, 1)
+        found.emoji.tags.splice(index, 1)
+        saveControl.onTagsRemoved?.([cleaned])
+        saveControl.markGroupDirty?.(found.group.id)
         saveControl.maybeSave()
         return true
       }
@@ -89,10 +98,14 @@ export function useTagStore(options: TagStoreOptions) {
       return acc
     }, [] as string[])
 
-    const emoji = findEmojiInGroups(emojiId)
+    const found = findEmojiWithGroup(emojiId)
 
-    if (emoji) {
-      emoji.tags = cleanedTags
+    if (found) {
+      const prevTags = found.emoji.tags
+      found.emoji.tags = cleanedTags
+      saveControl.onTagsRemoved?.(prevTags)
+      saveControl.onTagsAdded?.(cleanedTags)
+      saveControl.markGroupDirty?.(found.group.id)
       saveControl.maybeSave()
       return true
     }
@@ -100,43 +113,72 @@ export function useTagStore(options: TagStoreOptions) {
   }
 
   /**
-   * Add a tag to multiple emojis
+   * Add a tag to multiple emojis (O(N) single pass via Set)
    */
   const addTagToMultipleEmojis = (emojiIds: string[], tag: string): number => {
     const cleaned = cleanTag(tag)
-    if (!cleaned) return 0
+    if (!cleaned || emojiIds.length === 0) return 0
 
+    const targetIds = new Set(emojiIds)
     saveControl.beginBatch()
     try {
       let changedCount = 0
-      for (const emojiId of emojiIds) {
-        if (addTagToEmoji(emojiId, cleaned)) {
-          changedCount++
+      for (const group of groups.value) {
+        const emojis = group.emojis || []
+        let groupModified = false
+        for (const emoji of emojis) {
+          if (!emoji || !targetIds.has(emoji.id)) continue
+          if (!emoji.tags) {
+            emoji.tags = []
+          }
+          if (!emoji.tags.includes(cleaned)) {
+            emoji.tags.push(cleaned)
+            saveControl.onTagsAdded?.([cleaned])
+            changedCount++
+            groupModified = true
+          }
+        }
+        if (groupModified) {
+          saveControl.markGroupDirty?.(group.id)
         }
       }
       return changedCount
     } finally {
-      saveControl.endBatch()
+      void saveControl.endBatch()
     }
   }
 
   /**
-   * Remove a tag from multiple emojis
+   * Remove a tag from multiple emojis (O(N) single pass via Set)
    */
   const removeTagFromMultipleEmojis = (emojiIds: string[], tag: string): number => {
     const cleaned = cleanTag(tag)
+    if (!cleaned || emojiIds.length === 0) return 0
 
+    const targetIds = new Set(emojiIds)
     saveControl.beginBatch()
     try {
       let changedCount = 0
-      for (const emojiId of emojiIds) {
-        if (removeTagFromEmoji(emojiId, cleaned)) {
-          changedCount++
+      for (const group of groups.value) {
+        const emojis = group.emojis || []
+        let groupModified = false
+        for (const emoji of emojis) {
+          if (!emoji?.tags || !targetIds.has(emoji.id)) continue
+          const index = emoji.tags.indexOf(cleaned)
+          if (index !== -1) {
+            emoji.tags.splice(index, 1)
+            saveControl.onTagsRemoved?.([cleaned])
+            changedCount++
+            groupModified = true
+          }
+        }
+        if (groupModified) {
+          saveControl.markGroupDirty?.(group.id)
         }
       }
       return changedCount
     } finally {
-      saveControl.endBatch()
+      void saveControl.endBatch()
     }
   }
 

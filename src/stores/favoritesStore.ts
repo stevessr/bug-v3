@@ -9,6 +9,7 @@ import type { SaveControl } from './core/types'
 
 import type { Emoji, EmojiGroup } from '@/types/type'
 import * as storage from '@/utils/simpleStorage'
+import { STORAGE_KEYS } from '@/utils/simpleStorage'
 import { createLogger } from '@/utils/logger'
 import { recordFavoriteUse, resolveFavoriteGroup } from '@/utils/favoriteReferences'
 
@@ -73,22 +74,25 @@ export function useFavoritesStore(options: FavoritesStoreOptions) {
       const currentIndex = await storage.getEmojiGroupIndex()
       const favoritesInIndex = currentIndex.some(entry => entry.id === 'favorites')
 
-      if (!favoritesInIndex) {
-        const newIndex = [
-          { id: 'favorites', order: 0 },
-          ...currentIndex.map((e, i) => ({ ...e, order: i + 1 }))
-        ]
-        await storage.setEmojiGroupIndex(newIndex)
-      }
-
-      await storage.setEmojiGroup(favoritesGroup.id, favoritesGroup)
-
-      // 优化：使用 reduce 单次遍历替代 .map().filter()
+      // 优化：将 favorites 分组、favorites ID 列表与必要时的索引更新合并为单次批量写入
       const favoriteIds = favoritesGroup.emojis.reduce((acc, e) => {
         if (e.id) acc.push(e.id)
         return acc
       }, [] as string[])
-      await storage.setFavorites(favoriteIds)
+
+      const batchItems: Record<string, unknown> = {
+        [STORAGE_KEYS.GROUP_PREFIX + favoritesGroup.id]: favoritesGroup,
+        [STORAGE_KEYS.FAVORITES]: favoriteIds
+      }
+
+      if (!favoritesInIndex) {
+        batchItems[STORAGE_KEYS.GROUP_INDEX] = [
+          { id: 'favorites', order: 0 },
+          ...currentIndex.map((e, i) => ({ ...e, order: i + 1 }))
+        ]
+      }
+
+      await storage.storageBatchSet(batchItems)
     } catch (error) {
       log.error('Failed to save favorites:', error)
     }
@@ -109,14 +113,13 @@ export function useFavoritesStore(options: FavoritesStoreOptions) {
     groups.value = groups.value.map(group => (group.id === 'favorites' ? favoritesGroup : group))
     favorites.value = new Set(favoritesGroup.emojis.map(item => item.id))
 
-    // Mark favorites as dirty for incremental save
-    saveControl.markFavoritesDirty?.()
-    // Also mark the favorites group as dirty since we modified it
-    saveControl.markGroupDirty?.('favorites')
-
     if (isReadOnlyMode.value) {
       await saveFavoritesOnly()
     } else {
+      // Mark favorites as dirty for incremental save
+      saveControl.markFavoritesDirty?.()
+      // Also mark the favorites group as dirty since we modified it
+      saveControl.markGroupDirty?.('favorites')
       saveControl.maybeSave()
     }
   }

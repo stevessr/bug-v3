@@ -707,7 +707,8 @@ export function useEmojiCrudStore(options: EmojiCrudStoreOptions) {
           const groupIndex = groups.value.findIndex(g => g.id === duplicate.groupId)
           if (groupIndex === -1) continue
 
-          const group = groups.value[groupIndex]
+          // 若同一分组存在多个重复项，基于已暂存的最新分组副本累加修改，避免后者覆盖前者
+          const group = groupUpdates.get(duplicate.groupId) || groups.value[groupIndex]
           const emojis = group.emojis || []
           const index = emojis.findIndex(e => e && e.id === duplicate.emoji.id)
           if (index === -1) continue
@@ -744,11 +745,10 @@ export function useEmojiCrudStore(options: EmojiCrudStoreOptions) {
       // 一次性应用所有 group 更新，触发 shallowRef 响应式更新
       if (groupUpdates.size > 0) {
         groups.value = groups.value.map(g => groupUpdates.get(g.id) || g)
-      }
-
-      if (totalRemoved > 0) {
-        // Invalidate tag cache since we removed emojis
-        saveControl.invalidateTagCache?.()
+        if (totalRemoved > 0) {
+          // Invalidate tag cache since we removed emojis
+          saveControl.invalidateTagCache?.()
+        }
         saveControl.maybeSave()
       }
 

@@ -66,13 +66,30 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
     return normalized
   }
 
-  // --- 直接保存 ---
+  // --- Dirty tracking for incremental batched persistence ---
+  const dirtyGroupIds = new Set<string>()
+  const deletedGroupIds = new Set<string>()
+  let dirtySettings = false
+  let dirtyFavorites = false
+  let dirtyGroupIndex = false
+  let forceFullSave = false
+  let debouncedSaveTimer: ReturnType<typeof setTimeout> | null = null
+  let isApplyingArchiveOp = false
+
+  const hasDirtyChanges = () =>
+    dirtyGroupIds.size > 0 ||
+    deletedGroupIds.size > 0 ||
+    dirtySettings ||
+    dirtyFavorites ||
+    dirtyGroupIndex
+
   // 优化：返回 Promise 以支持 await 和错误处理
   const saveGroup = async (groupId: string): Promise<void> => {
     const group = groups.value.find(g => g.id === groupId)
     if (group) {
       try {
         await storage.setEmojiGroup(groupId, group)
+        dirtyGroupIds.delete(groupId)
       } catch (err) {
         log.error('Failed to save group:', groupId, err)
         throw err
@@ -84,6 +101,7 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
   const saveSettings = async (): Promise<void> => {
     try {
       await storage.setSettings(settings.value)
+      dirtySettings = false
     } catch (err) {
       log.error('Failed to save settings:', err)
       throw err
@@ -94,23 +112,36 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
   const saveFavorites = async (): Promise<void> => {
     try {
       await storage.setFavorites(Array.from(favorites.value))
+      dirtyFavorites = false
     } catch (err) {
       log.error('Failed to save favorites:', err)
       throw err
     }
   }
 
-  // 兼容旧 API - 异步版本
-  const markGroupDirty = async (groupId: string): Promise<void> => {
-    return saveGroup(groupId)
+  // 真正的脏键标记：记录待持久化的键，由 maybeSave / endBatch / saveData 合并为单次批量写入，
+  // 避免单条编辑触发“先写单组 + 再全量压缩写入所有分组”的双重存储风暴。
+  const markGroupDirty = (groupId: string): void => {
+    if (!groupId) return
+    deletedGroupIds.delete(groupId)
+    dirtyGroupIds.add(groupId)
+    if (batchDepth > 0) {
+      pendingSave.value = true
+    }
   }
 
-  const markSettingsDirty = async (): Promise<void> => {
-    return saveSettings()
+  const markSettingsDirty = (): void => {
+    dirtySettings = true
+    if (batchDepth > 0) {
+      pendingSave.value = true
+    }
   }
 
-  const markFavoritesDirty = async (): Promise<void> => {
-    return saveFavorites()
+  const markFavoritesDirty = (): void => {
+    dirtyFavorites = true
+    if (batchDepth > 0) {
+      pendingSave.value = true
+    }
   }
 
   // Enable or disable read-only mode
@@ -239,10 +270,25 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
 
   const endBatch = async () => {
     if (batchDepth > 0) batchDepth--
-    if (batchDepth === 0 && pendingSave.value && !isSaving.value && !isLoading.value) {
+    if (
+      batchDepth === 0 &&
+      (pendingSave.value || hasDirtyChanges()) &&
+      !isSaving.value &&
+      !isLoading.value
+    ) {
       pendingSave.value = false
       await saveData()
     }
+  }
+
+  const scheduleDebouncedSave = () => {
+    if (debouncedSaveTimer) {
+      clearTimeout(debouncedSaveTimer)
+    }
+    debouncedSaveTimer = setTimeout(() => {
+      debouncedSaveTimer = null
+      void saveData()
+    }, SAVE_DEBOUNCE_MS)
   }
 
   const maybeSave = () => {
@@ -255,20 +301,27 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
       pendingSave.value = true
       return
     }
+    // 防御性回退：若调用方直接修改状态后调用 maybeSave 而未显式标记脏键，执行一次全量批量写
+    if (!hasDirtyChanges()) {
+      forceFullSave = true
+    }
 
-    // Direct save - localStorage is synchronous, extension storage is async but fire-and-forget
-    void saveData()
+    scheduleDebouncedSave()
   }
 
   // --- SaveControl for sub-stores ---
   // Forward reference container - saveData is assigned after its definition
   let _saveData: (() => Promise<void>) | null = null
 
-  // 删除分组时直接从存储删除
+  // 删除分组时记录脏状态，在批量保存时统一删除并更新索引
   const markGroupDeleted = (groupId: string) => {
-    storage.removeEmojiGroup(groupId).catch(err => {
-      log.error('Failed to remove group:', groupId, err)
-    })
+    if (!groupId) return
+    dirtyGroupIds.delete(groupId)
+    deletedGroupIds.add(groupId)
+    dirtyGroupIndex = true
+    if (batchDepth > 0) {
+      pendingSave.value = true
+    }
   }
 
   const saveControl: SaveControl = {
@@ -344,24 +397,31 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
       // Initialize sync service first (delegated to syncStore)
       await syncStore.initializeSync()
 
-      // Check storage health first
-      const health = await storage.checkStorageHealth()
-      log.info('Storage health:', health)
-
-      // If storage is empty, repair it
-      if (!health.hasGroups && !health.hasSettings) {
-        log.info('Storage appears empty, attempting repair')
-        await storage.repairEmptyStorage()
-        log.info('Storage repair completed')
-      }
-
-      // Load data using new storage system with conflict resolution
+      // 直接并行读取存储数据，仅在分组与设置同时为空时才执行 repairEmptyStorage，
+      // 避免每次正常启动额外执行一次 checkStorageHealth() 冗余读取。
       log.info('Loading data from new storage system')
-      const [loadedGroups, loadedSettings, loadedFavorites] = await Promise.allSettled([
+      let [loadedGroups, loadedSettings, loadedFavorites] = await Promise.allSettled([
         storage.getAllEmojiGroups(),
         storage.getSettings(),
         storage.getFavorites()
       ])
+
+      const initialGroupsData = loadedGroups.status === 'fulfilled' ? loadedGroups.value : null
+      const initialSettingsData =
+        loadedSettings.status === 'fulfilled' ? loadedSettings.value : null
+      if (
+        (!initialGroupsData || initialGroupsData.length === 0) &&
+        (!initialSettingsData || Object.keys(initialSettingsData).length === 0)
+      ) {
+        log.info('Storage appears empty, attempting repair')
+        await storage.repairEmptyStorage()
+        log.info('Storage repair completed')
+        ;[loadedGroups, loadedSettings, loadedFavorites] = await Promise.allSettled([
+          storage.getAllEmojiGroups(),
+          storage.getSettings(),
+          storage.getFavorites()
+        ])
+      }
 
       // Extract successful results
       const groupsData = loadedGroups.status === 'fulfilled' ? loadedGroups.value : null
@@ -560,6 +620,10 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
   }
 
   const saveData = async () => {
+    if (debouncedSaveTimer) {
+      clearTimeout(debouncedSaveTimer)
+      debouncedSaveTimer = null
+    }
     // 使用队列确保保存操作顺序执行
     return enqueueSave(async () => {
       // In read-only mode, block full saves entirely
@@ -589,26 +653,74 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
         return
       }
 
-      log.info('Starting saveData - saving all groups')
-
       isSaving.value = true
       try {
         await nextTick()
 
-        // 并行保存所有数据：索引、分组、设置和收藏
-        const index = groups.value.map((g, order) => ({ id: g.id, order }))
+        // 捕获本次待写入的脏状态并清空集合，以便写入期间的新变更进入下一轮队列
+        const shouldWriteAll = forceFullSave || !hasDirtyChanges()
+        const groupsToWrite = shouldWriteAll ? null : new Set(dirtyGroupIds)
+        const groupsToDelete = Array.from(deletedGroupIds)
+        const writeSettings = shouldWriteAll || dirtySettings
+        const writeFavorites = shouldWriteAll || dirtyFavorites
+        const writeIndex = shouldWriteAll || dirtyGroupIndex
 
-        // 优化：合并小数据（index、settings、favorites）为一次批量操作
-        await Promise.all([
-          // 批量保存小数据（1 次操作替代 3 次）
-          storage.storageBatchSet({
-            [STORAGE_KEYS.GROUP_INDEX]: index,
-            [STORAGE_KEYS.SETTINGS]: { ...settings.value, lastModified: Date.now() },
-            [STORAGE_KEYS.FAVORITES]: Array.from(favorites.value)
-          }),
-          // 并行保存所有分组
-          ...groups.value.map(group => storage.setEmojiGroup(group.id, group))
-        ])
+        dirtyGroupIds.clear()
+        deletedGroupIds.clear()
+        dirtySettings = false
+        dirtyFavorites = false
+        dirtyGroupIndex = false
+        forceFullSave = false
+
+        const batchItems: Record<string, unknown> = {}
+
+        if (writeIndex) {
+          batchItems[STORAGE_KEYS.GROUP_INDEX] = groups.value.map((g, order) => ({
+            id: g.id,
+            order
+          }))
+        }
+        if (writeSettings) {
+          batchItems[STORAGE_KEYS.SETTINGS] = { ...settings.value, lastModified: Date.now() }
+        }
+        if (writeFavorites) {
+          batchItems[STORAGE_KEYS.FAVORITES] = Array.from(favorites.value)
+        }
+
+        if (shouldWriteAll) {
+          for (const group of groups.value) {
+            batchItems[STORAGE_KEYS.GROUP_PREFIX + group.id] = group
+          }
+        } else if (groupsToWrite && groupsToWrite.size > 0) {
+          for (const group of groups.value) {
+            if (groupsToWrite.has(group.id)) {
+              batchItems[STORAGE_KEYS.GROUP_PREFIX + group.id] = group
+            }
+          }
+        }
+
+        const writeKeys = Object.keys(batchItems)
+        log.info('Starting saveData', {
+          mode: shouldWriteAll ? 'full' : 'incremental',
+          writeKeysCount: writeKeys.length,
+          deleteGroupsCount: groupsToDelete.length
+        })
+
+        const ops: Array<Promise<void>> = []
+        if (writeKeys.length > 0) {
+          ops.push(storage.storageBatchSet(batchItems))
+        }
+        if (groupsToDelete.length > 0) {
+          ops.push(
+            storage.storageBatchRemove(
+              groupsToDelete.map(groupId => STORAGE_KEYS.GROUP_PREFIX + groupId)
+            )
+          )
+        }
+
+        if (ops.length > 0) {
+          await Promise.all(ops)
+        }
 
         log.info('SaveData completed successfully')
       } catch (error) {
@@ -616,9 +728,9 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
         log.error('Failed to save data:', e?.stack || e)
       } finally {
         isSaving.value = false
-        if (pendingSave.value) {
+        if (pendingSave.value || hasDirtyChanges()) {
           pendingSave.value = false
-          setTimeout(() => saveData(), SAVE_DEBOUNCE_MS)
+          scheduleDebouncedSave()
         }
       }
     }) // 关闭 enqueueSave
@@ -811,10 +923,9 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
 
     settings.value = normalizeSettings({ ...settings.value, ...newSettings })
     log.info('updateSettings', { updates: newSettings })
-    // Mark settings as dirty for incremental save
+    // 仅标记 settings 为脏并通过防抖批量保存，避免快速调节滑块时反复写入或重压全部分组
     markSettingsDirty()
-    // Don't call maybeSave() here - let the watch handle all saves with debouncing
-    // This prevents duplicate saves when updating settings
+    maybeSave()
     // attempt to notify background to sync to content scripts
     void syncSettingsToBackground(newSettings)
   }
@@ -837,6 +948,10 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
     if (searchIndexTimer) {
       clearTimeout(searchIndexTimer)
       searchIndexTimer = null
+    }
+    if (debouncedSaveTimer) {
+      clearTimeout(debouncedSaveTimer)
+      debouncedSaveTimer = null
     }
   })
 
@@ -950,6 +1065,7 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
         mergedGroups.push(...existingGroups.values())
 
         groups.value = mergedGroups
+        dirtyGroupIndex = true
       }
 
       if (config?.settings && typeof config.settings === 'object') {
@@ -970,7 +1086,6 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
       endBatch().catch(() => {
         /* ignore */
       })
-      maybeSave()
     }
   }
 
@@ -991,19 +1106,25 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
 
   // --- Synchronization and Persistence ---
 
-  // 优化：精确监听，避免全量保存
-  // 只在分组数量变化时全量保存索引
+  // 优化：分组数量变化时同步标记索引脏位，随下一次批量保存合并写入；
+  // 归档/取消归档自身已更新存储索引，跳过重复写入。
   watch(
     () => groups.value.length,
     () => {
-      if (!isLoading.value && !isUpdatingFromStorage() && hasLoadedOnce.value) {
-        // 分组数量变化：需要更新索引
-        const index = groups.value.map((g, order) => ({ id: g.id, order }))
-        storage.setEmojiGroupIndex(index).catch(err => {
-          log.error('Failed to save group index:', err)
-        })
+      if (
+        !isLoading.value &&
+        !isUpdatingFromStorage() &&
+        !isApplyingArchiveOp &&
+        hasLoadedOnce.value &&
+        !isReadOnlyMode.value
+      ) {
+        dirtyGroupIndex = true
+        if (batchDepth > 0) {
+          pendingSave.value = true
+        }
       }
-    }
+    },
+    { flush: 'sync' }
   )
 
   // 移除空的 watch - settings 和 favorites 已经通过各自的 save 方法处理
@@ -1051,7 +1172,7 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
         order: payload.group?.order ?? groups.value.length,
         emojis: []
       }
-      groups.value.push(targetGroup)
+      groups.value = [...groups.value, targetGroup]
       // Mark the new group as dirty for incremental save
       markGroupDirty(targetGroupId)
     }
@@ -1142,10 +1263,15 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
 
     try {
       await storage.archiveGroup(group)
-      // 从主列表移除
-      groups.value = groups.value.filter(g => g.id !== groupId)
-      // 添加到归档列表 - 使用数组替换以触发 shallowRef 响应式更新
-      archivedGroups.value = [...archivedGroups.value.filter(g => g.id !== groupId), group]
+      isApplyingArchiveOp = true
+      try {
+        // 从主列表移除
+        groups.value = groups.value.filter(g => g.id !== groupId)
+        // 添加到归档列表 - 使用数组替换以触发 shallowRef 响应式更新
+        archivedGroups.value = [...archivedGroups.value.filter(g => g.id !== groupId), group]
+      } finally {
+        isApplyingArchiveOp = false
+      }
       log.info('Group archived:', groupId)
     } catch (err) {
       log.error('Failed to archive group:', err)
@@ -1158,10 +1284,15 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
     try {
       const group = await storage.unarchiveGroup(groupId)
       if (group) {
-        // 从归档列表移除
-        archivedGroups.value = archivedGroups.value.filter(g => g.id !== groupId)
-        // 添加到主列表 - 使用数组替换以触发 shallowRef 响应式更新
-        groups.value = [...groups.value.filter(g => g.id !== groupId), group]
+        isApplyingArchiveOp = true
+        try {
+          // 从归档列表移除
+          archivedGroups.value = archivedGroups.value.filter(g => g.id !== groupId)
+          // 添加到主列表 - 使用数组替换以触发 shallowRef 响应式更新
+          groups.value = [...groups.value.filter(g => g.id !== groupId), group]
+        } finally {
+          isApplyingArchiveOp = false
+        }
         log.info('Group unarchived:', groupId)
       }
     } catch (err) {

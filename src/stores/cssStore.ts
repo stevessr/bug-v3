@@ -49,6 +49,7 @@ export function useCssStore(options: CssStoreOptions) {
 
     settings.value = { ...settings.value, customCssBlocks: [...blocks] }
     log.info('saveCustomCssBlock', { blockId: block.id, name: block.name })
+    saveControl.markSettingsDirty?.()
     saveControl.maybeSave()
   }
 
@@ -62,6 +63,7 @@ export function useCssStore(options: CssStoreOptions) {
     if (filteredBlocks.length !== blocks.length) {
       settings.value = { ...settings.value, customCssBlocks: filteredBlocks }
       log.info('deleteCustomCssBlock', { blockId })
+      saveControl.markSettingsDirty?.()
       saveControl.maybeSave()
     }
   }
@@ -78,6 +80,7 @@ export function useCssStore(options: CssStoreOptions) {
       block.updatedAt = Date.now()
       settings.value = { ...settings.value, customCssBlocks: [...blocks] }
       log.info('toggleCustomCssBlock', { blockId, enabled: block.enabled })
+      saveControl.markSettingsDirty?.()
       saveControl.maybeSave()
     }
   }
@@ -132,6 +135,7 @@ export function useCssStore(options: CssStoreOptions) {
       block.updatedAt = Date.now()
       settings.value = { ...settings.value, customCssBlocks: [...blocks] }
       log.info('updateCssBlockContent', { blockId })
+      saveControl.markSettingsDirty?.()
       saveControl.maybeSave()
     }
   }
