@@ -1,4 +1,4 @@
-import { ref, computed, onUnmounted, watch } from 'vue'
+import { ref, shallowRef, computed, onUnmounted, watch } from 'vue'
 
 import { useEmojiStore } from '@/stores/emojiStore'
 import { getEmojiImageUrl, getEmojiImageUrlSync, preloadImages } from '@/utils/imageUrlHelper'
@@ -58,8 +58,8 @@ export function useEmojiImages(emojis: () => Emoji[], options: UseEmojiImagesOpt
   } = options
 
   const emojiStore = useEmojiStore()
-  const blobUrls = ref<Set<string>>(new Set())
-  const imageSources = ref<Map<string, string>>(new Map())
+  const imageSources = shallowRef<Map<string, string>>(new Map())
+  let resolveGeneration = 0
 
   // Track if component is active (for conditional preloading)
   const isActive = ref(!preloadWhenActive)
@@ -87,9 +87,6 @@ export function useEmojiImages(emojis: () => Emoji[], options: UseEmojiImagesOpt
     const results = await Promise.all(
       emojiList.map(async emoji => {
         const src = await getImageSrc(emoji)
-        if (src.startsWith('blob:')) {
-          blobUrls.value.add(src)
-        }
         return [emoji.id, src] as const
       })
     )
@@ -117,107 +114,93 @@ export function useEmojiImages(emojis: () => Emoji[], options: UseEmojiImagesOpt
    * Initialize image sources for all emojis
    */
   const initializeImageSources = async () => {
+    const generation = ++resolveGeneration
     const emojiList = emojis()
-    if (emojiList.length === 0) {
-      imageSources.value.clear()
+    if (emojiList.length === 0 || !useCachedImages.value) {
+      if (imageSources.value.size > 0) {
+        imageSources.value = new Map()
+      }
       return
     }
 
     const nextMap = new Map<string, string>()
     for (let i = 0; i < emojiList.length; i += sourceBatchSize) {
+      if (generation !== resolveGeneration) return
       const batch = emojiList.slice(i, i + sourceBatchSize)
       await waitForIdle(i === 0)
+      if (generation !== resolveGeneration) return
       const batchEntries = await resolveSourceBatch(batch)
+      if (generation !== resolveGeneration) return
+      let changed = false
       for (const [id, src] of batchEntries) {
         nextMap.set(id, src)
+        if (imageSources.value.get(id) !== src) changed = true
       }
       if (sourceBatchDelay > 0) {
         await new Promise(resolve => setTimeout(resolve, sourceBatchDelay))
+        if (generation !== resolveGeneration) return
       }
-      imageSources.value = new Map(nextMap)
+      if (changed) {
+        imageSources.value = new Map(nextMap)
+      }
     }
   }
 
   /**
    * Update image sources when emojis change
-   * 优化：添加 grace period 防止过早释放正在使用的 Blob URL
+   * 注意：Blob URL 的生命周期由 ImageCache.LRUMemoryCache 统一管理，此处绝不主动 revoke 共享 Blob URL。
    */
   let updateDebounceTimer: ReturnType<typeof setTimeout> | null = null
-  const pendingRevocations = new Map<string, ReturnType<typeof setTimeout>>()
 
   const updateImageSources = async () => {
-    // Debounce to avoid frequent updates
     if (updateDebounceTimer) {
       clearTimeout(updateDebounceTimer)
     }
 
     updateDebounceTimer = setTimeout(async () => {
+      updateDebounceTimer = null
+      const generation = ++resolveGeneration
       const emojiList = emojis()
-      const currentEmojiIds = new Set(emojiList.map(e => e.id))
-
-      // Schedule blob URL revocation with grace period (500ms)
-      // This prevents "broken image" icons during rapid filtering
-      for (const [emojiId, blobUrl] of imageSources.value) {
-        if (!currentEmojiIds.has(emojiId) && blobUrl.startsWith('blob:')) {
-          // Cancel any existing pending revocation for this URL
-          const existing = pendingRevocations.get(blobUrl)
-          if (existing) {
-            clearTimeout(existing)
-          }
-
-          // Schedule revocation after grace period
-          const timer = setTimeout(() => {
-            try {
-              URL.revokeObjectURL(blobUrl)
-              blobUrls.value.delete(blobUrl)
-              pendingRevocations.delete(blobUrl)
-            } catch (error) {
-              console.warn('Failed to revoke blob URL:', blobUrl, error)
-            }
-          }, 500) // 500ms grace period
-
-          pendingRevocations.set(blobUrl, timer)
+      if (emojiList.length === 0 || !useCachedImages.value) {
+        if (imageSources.value.size > 0) {
+          imageSources.value = new Map()
         }
+        return
       }
 
+      const prevMap = imageSources.value
       const nextMap = new Map<string, string>()
       for (let i = 0; i < emojiList.length; i += sourceBatchSize) {
+        if (generation !== resolveGeneration) return
         const batch = emojiList.slice(i, i + sourceBatchSize)
         await waitForIdle(i === 0)
+        if (generation !== resolveGeneration) return
 
         const resolved = await Promise.all(
           batch.map(async emoji => {
-            const existing = imageSources.value.get(emoji.id)
-            if (existing && !existing.startsWith('blob:')) {
-              const pending = pendingRevocations.get(existing)
-              if (pending) {
-                clearTimeout(pending)
-                pendingRevocations.delete(existing)
-              }
+            const existing = prevMap.get(emoji.id)
+            if (existing) {
               return [emoji.id, existing] as const
             }
-
             const src = await getImageSrc(emoji)
-            if (src.startsWith('blob:')) {
-              blobUrls.value.add(src)
-              const pending = pendingRevocations.get(src)
-              if (pending) {
-                clearTimeout(pending)
-                pendingRevocations.delete(src)
-              }
-            }
             return [emoji.id, src] as const
           })
         )
+        if (generation !== resolveGeneration) return
 
+        let changed = false
         for (const [id, src] of resolved) {
           nextMap.set(id, src)
+          if (prevMap.get(id) !== src) changed = true
         }
 
         if (sourceBatchDelay > 0) {
           await new Promise(resolve => setTimeout(resolve, sourceBatchDelay))
+          if (generation !== resolveGeneration) return
         }
-        imageSources.value = new Map(nextMap)
+        if (changed || nextMap.size !== prevMap.size) {
+          imageSources.value = new Map(nextMap)
+        }
       }
     }, updateDebounce)
   }
@@ -262,28 +245,14 @@ export function useEmojiImages(emojis: () => Emoji[], options: UseEmojiImagesOpt
    * Clean up all blob URLs and timers
    */
   const cleanup = () => {
-    // Clear debounce timer
+    resolveGeneration++
     if (updateDebounceTimer) {
       clearTimeout(updateDebounceTimer)
       updateDebounceTimer = null
     }
-
-    // Clear all pending revocations
-    for (const timer of pendingRevocations.values()) {
-      clearTimeout(timer)
+    if (imageSources.value.size > 0) {
+      imageSources.value = new Map()
     }
-    pendingRevocations.clear()
-
-    // Revoke all blob URLs immediately
-    for (const blobUrl of blobUrls.value) {
-      try {
-        URL.revokeObjectURL(blobUrl)
-      } catch (error) {
-        console.warn('Failed to revoke blob URL:', blobUrl, error)
-      }
-    }
-    blobUrls.value.clear()
-    imageSources.value.clear()
   }
 
   // Initialize on creation

@@ -27,7 +27,7 @@ import { defaultSettings } from '@/types/defaultSettings'
 import { createLogger } from '@/utils/logger'
 import { resolveImageCacheStrategy } from '@/utils/imageCachePolicy'
 import { getChromeAPI } from '@/utils/chrome'
-import { extractDiscourseUploadMetadata } from '@/utils/discourseUpload'
+import { extractDiscourseUploadMetadata } from '@/utils/discourseUploadMetadata'
 
 const log = createLogger('EmojiStore')
 
@@ -132,17 +132,26 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
   const searchIndexStore = useSearchIndexStore()
   const tagCountStore = useTagCountStore()
 
-  // 优化：监听分组的深层变化，而不仅仅是长度
-  // 使用 flush: 'post' 确保在 DOM 更新后执行
-  watch(
-    () => groups.value,
-    () => {
-      // Rebuild search index when groups change
-      if (!searchIndexStore.searchIndexValid) {
-        setTimeout(() => searchIndexStore.buildSearchIndex(groups.value), SEARCH_INDEX_DEBOUNCE_MS)
+  // 惰性按需构建搜索索引：仅当用户实际输入搜索词且索引失效时才防抖重建，
+  // 避免打开 Popup / Sidebar / Options 尚未搜索时就在后台构造整棵 Trie 树。
+  let searchIndexTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleSearchIndexBuild = () => {
+    if (!searchQuery.value.trim() || searchIndexStore.searchIndexValid) return
+    if (searchIndexTimer) clearTimeout(searchIndexTimer)
+    searchIndexTimer = setTimeout(() => {
+      searchIndexTimer = null
+      if (!searchIndexStore.searchIndexValid && groups.value.length > 0) {
+        void searchIndexStore.buildSearchIndex(groups.value)
       }
+    }, SEARCH_INDEX_DEBOUNCE_MS)
+  }
+
+  watch(
+    [() => groups.value, () => searchQuery.value],
+    () => {
+      scheduleSearchIndexBuild()
     },
-    { immediate: true, flush: 'post' }
+    { flush: 'post' }
   )
 
   const filteredEmojis = computed(() => {
@@ -825,6 +834,10 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
   // 在 store 销毁时清理定时器
   onScopeDispose(() => {
     cleanupSyncSettingsTimer()
+    if (searchIndexTimer) {
+      clearTimeout(searchIndexTimer)
+      searchIndexTimer = null
+    }
   })
 
   const syncSettingsToBackground = (newSettings?: Partial<AppSettings>) => {

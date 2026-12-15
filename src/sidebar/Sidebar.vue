@@ -63,17 +63,21 @@ watch(
     const { getCachedImage } = await import('../utils/imageCache')
     const newMap = new Map<string, string>()
 
-    for (const group of groups) {
-      if (group.icon && (group.icon.startsWith('http') || group.icon.startsWith('data:'))) {
+    const entries = await Promise.all(
+      groups.map(async group => {
+        if (!group.icon || (!group.icon.startsWith('http') && !group.icon.startsWith('data:'))) {
+          return null
+        }
         try {
           const cachedUrl = await getCachedImage(group.icon)
-          if (cachedUrl) {
-            newMap.set(group.id, cachedUrl)
-          }
+          return cachedUrl ? ([group.id, cachedUrl] as const) : null
         } catch {
-          // 缓存获取失败，使用原始 URL
+          return null
         }
-      }
+      })
+    )
+    for (const entry of entries) {
+      if (entry) newMap.set(entry[0], entry[1])
     }
 
     groupIconSources.value = newMap
@@ -160,21 +164,15 @@ const _isVirtualGroup = (groupId: string) => {
   return virtualGroups.value.some(g => g.id === groupId)
 }
 
-// 獲取當前分組的表情
-const getCurrentGroupEmojis = (groupId: string) => {
-  if (groupId === 'all-emojis') {
-    // 返回所有表情
-    const allEmojis = []
-    for (const group of emojiStore.sortedGroups.filter(group => group.id !== 'favorites')) {
-      if (group.emojis) {
-        allEmojis.push(...group.emojis)
-      }
-    }
-    return allEmojis
+// 緩存「所有表情」虛擬分組，避免單次渲染重複拼接兩遍
+const allGroupEmojis = computed(() => {
+  const allEmojis = []
+  for (const group of emojiStore.sortedGroups) {
+    if (group.id === 'favorites' || !group.emojis) continue
+    allEmojis.push(...group.emojis)
   }
-  const group = emojiStore.sortedGroups.find(g => g.id === groupId)
-  return group ? group.emojis || [] : []
-}
+  return allEmojis
+})
 
 // 處理表情點擊
 const handleEmojiClick = (emoji: any) => {
@@ -365,10 +363,10 @@ ${t('tagsLabel', [emoji.tags?.join(', ') || t('noTags')])}`"
           <template v-else-if="emojiStore.activeGroupId === 'all-emojis'">
             <div class="p-3">
               <div class="sidebar-search-result-info">
-                {{ t('showAllEmojis', { count: getCurrentGroupEmojis('all-emojis').length }) }}
+                {{ t('showAllEmojis', { count: allGroupEmojis.length }) }}
               </div>
               <LazyEmojiGrid
-                :emojis="getCurrentGroupEmojis('all-emojis')"
+                :emojis="allGroupEmojis"
                 :isLoading="emojiStore.isLoading"
                 :favorites="emojiStore.favorites"
                 :gridColumns="emojiStore.settings.gridColumns"

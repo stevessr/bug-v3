@@ -25,6 +25,7 @@ export const useSearchIndexStore = defineStore('searchIndex', () => {
   const searchIndexCache = shallowRef<Map<string, Set<string>>>(new Map())
   const searchPrefixTrie = shallowRef<TrieNode>(createTrieNode())
   const searchIndexValid = ref(false)
+  let buildGeneration = 0
 
   // --- Private Helpers ---
 
@@ -52,10 +53,13 @@ export const useSearchIndexStore = defineStore('searchIndex', () => {
     // 向上回溯，清理每个节点上的 emojiId
     for (let i = path.length - 1; i >= 0; i--) {
       const parentNode = path[i]
-      const char = word[path.length - 1 - i]
+      const char = word[i]
       const childNode = parentNode.children.get(char)
       if (childNode) {
         childNode.emojiIds.delete(emojiId)
+        if (childNode.emojiIds.size === 0 && childNode.children.size === 0) {
+          parentNode.children.delete(char)
+        }
       }
     }
 
@@ -165,6 +169,7 @@ export const useSearchIndexStore = defineStore('searchIndex', () => {
    * 构建完整的搜索索引（异步分片构建，防止阻塞主线程）
    */
   const buildSearchIndex = async (groups: EmojiGroup[]) => {
+    const generation = ++buildGeneration
     const index = new Map<string, Set<string>>()
     const trie = createTrieNode()
 
@@ -175,28 +180,35 @@ export const useSearchIndexStore = defineStore('searchIndex', () => {
     const allEmojis: Emoji[] = []
     for (const group of rawGroups) {
       const emojis = group.emojis || []
-      allEmojis.push(...emojis.filter(emoji => emoji))
+      for (const emoji of emojis) {
+        if (emoji) allEmojis.push(emoji)
+      }
     }
 
-    // 分片处理：每批处理 100 个 emoji，防止阻塞
+    // 分片处理：每批处理 100 个 emoji，防止阻塞；若期间触发新构建则中止旧任务
     const BATCH_SIZE = 100
     for (let i = 0; i < allEmojis.length; i += BATCH_SIZE) {
+      if (generation !== buildGeneration) return
       const batch = allEmojis.slice(i, i + BATCH_SIZE)
 
-      // 在空闲时处理批次
       await new Promise<void>(resolve => {
-        requestIdleCallback(
-          () => {
+        const work = () => {
+          if (generation === buildGeneration) {
             for (const emoji of batch) {
               addEmojiToSearchIndex(index, trie, emoji)
             }
-            resolve()
-          },
-          { timeout: 100 }
-        )
+          }
+          resolve()
+        }
+        if (typeof requestIdleCallback === 'function') {
+          requestIdleCallback(work, { timeout: 100 })
+        } else {
+          setTimeout(work, 0)
+        }
       })
     }
 
+    if (generation !== buildGeneration) return
     searchIndexCache.value = index
     searchPrefixTrie.value = trie
     searchIndexValid.value = true
