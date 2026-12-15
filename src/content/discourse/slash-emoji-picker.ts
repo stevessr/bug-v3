@@ -5,7 +5,8 @@ import {
   getEmojiPickerPreviewUrl,
   isMotionHeavyEmoji,
   preparePickerImage,
-  createPickerImageObserver
+  createPickerImageObserver,
+  rafThrottle
 } from './utils/pickerPerformance'
 
 import { isImageUrl, normalizeImageUrl } from '@/utils/isImageUrl'
@@ -184,8 +185,8 @@ export function initSlashEmojiPicker(): () => void {
   const position = () => {
     if (!box || !editor) return
     const anchor = caretRect(editor) || editor.getBoundingClientRect()
-    const width = box.getBoundingClientRect().width
-    const height = box.getBoundingClientRect().height
+    const boxRect = box.getBoundingClientRect()
+    const { width, height } = boxRect
     const left = anchor.left + width <= window.innerWidth - 8 ? anchor.left : anchor.right - width
     const below = anchor.bottom + height + 6 <= window.innerHeight - 8
     box.style.left = `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`
@@ -654,14 +655,25 @@ export function initSlashEmojiPicker(): () => void {
   const compositionEnd = () => {
     composing = false
   }
+  const schedulePosition = rafThrottle(() => {
+    position()
+  })
+  const onViewportResize = () => {
+    if (box) schedulePosition()
+  }
+  const onViewportScroll = (event: Event) => {
+    if (!box) return
+    if (event.target instanceof Node && box.contains(event.target)) return
+    schedulePosition()
+  }
   document.addEventListener('input', onInput, true)
   document.addEventListener('keydown', onKey, true)
   document.addEventListener('pointerdown', outside, true)
   document.addEventListener('compositionstart', compositionStart, true)
   document.addEventListener('compositionend', compositionEnd, true)
   window.addEventListener('emoji-extension-settings-changed', settingsChanged)
-  window.addEventListener('resize', position)
-  window.addEventListener('scroll', position, true)
+  window.addEventListener('resize', onViewportResize, { passive: true })
+  window.addEventListener('scroll', onViewportScroll, { capture: true, passive: true })
   return () => {
     close()
     styles.remove()
@@ -671,7 +683,7 @@ export function initSlashEmojiPicker(): () => void {
     document.removeEventListener('compositionstart', compositionStart, true)
     document.removeEventListener('compositionend', compositionEnd, true)
     window.removeEventListener('emoji-extension-settings-changed', settingsChanged)
-    window.removeEventListener('resize', position)
-    window.removeEventListener('scroll', position, true)
+    window.removeEventListener('resize', onViewportResize)
+    window.removeEventListener('scroll', onViewportScroll, true)
   }
 }

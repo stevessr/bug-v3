@@ -4,7 +4,7 @@ import { createE, DQS, DQSA } from '../../utils/dom/createEl'
 import { setupButtonClickHandler } from './emoji-button'
 import { extractNameFromUrl } from './picture'
 
-import { extractDiscourseUploadMetadata } from '@/utils/discourseUpload'
+import { extractDiscourseUploadMetadata } from '@/utils/discourseUploadMetadata'
 
 function createMfpEmojiButton(data: AddEmojiButtonData): HTMLElement {
   const button = createE('button', {
@@ -97,18 +97,24 @@ export function observeMagnificPopup(): MutationObserver {
 
   const debouncedScan = debounce(scanForMagnificPopup, 100)
 
-  // 仅观察 pswp__top-bar 结构相关的 DOM 变更，但使用子树观察以捕获动态插入
+  // 仅当新增节点涉及 PhotoSwipe 弹窗结构时触发防抖扫描，避免普通页面滚动/发帖反复全量扫描
+  const PSWP_TRIGGER_SELECTOR = '.pswp, .pswp__top-bar, .mfp-wrap'
   const observer = new MutationObserver(mutations => {
     for (const m of mutations) {
-      if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
-        // 有节点新增/删除，触发防抖扫描
-        debouncedScan()
-        return
-      }
-      // 如果需要也可以响应属性变更（比如 class）
-      if (m.type === 'attributes') {
-        debouncedScan()
-        return
+      if (m.type !== 'childList' || m.addedNodes.length === 0) continue
+      for (const node of Array.from(m.addedNodes)) {
+        if (node.nodeType !== 1) continue
+        const el = node as Element
+        if (el.classList?.contains('emoji-add-link') || el.classList?.contains('pswp__button')) {
+          continue
+        }
+        if (
+          el.matches(PSWP_TRIGGER_SELECTOR) ||
+          (el.childElementCount > 0 && el.querySelector(PSWP_TRIGGER_SELECTOR))
+        ) {
+          debouncedScan()
+          return
+        }
       }
     }
   })

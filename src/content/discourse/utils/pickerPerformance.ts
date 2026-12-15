@@ -4,6 +4,18 @@ const HTTP_URL_RE = /^https?:\/\//i
 const GRID_THUMBNAIL_SIZE = 96
 const PREVIEW_THUMBNAIL_SIZE = 512
 const MOTION_HEAVY_EXT_RE = /\.(gif|avif)(?:$|[?#])/i
+const MAX_URL_CACHE_ENTRIES = 4096
+
+const pickerImageUrlCache = new Map<string, string>()
+const motionHeavyUrlCache = new Map<string, boolean>()
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (cache.size >= MAX_URL_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey !== undefined) cache.delete(oldestKey)
+  }
+  cache.set(key, value)
+}
 
 export const PICKER_EMOJI_SIZE = 32
 export const PICKER_MOTION_HEAVY_EMOJI_SIZE = 64
@@ -23,37 +35,61 @@ export function getEmojiPickerImageUrl(
   const baseUrl = getBaseEmojiUrl(emoji)
   if (!baseUrl || !HTTP_URL_RE.test(baseUrl)) return baseUrl
 
+  const cacheKey = `${thumbnailSize}|${baseUrl}`
+  const cached = pickerImageUrlCache.get(cacheKey)
+  if (cached !== undefined) return cached
+
+  let resolved = baseUrl
   try {
     const parsed = new URL(baseUrl)
-    if (/\/optimized\//i.test(parsed.pathname)) return parsed.toString()
-
-    const existingThumbnail = Number(parsed.searchParams.get('thumbnail'))
-    if (Number.isFinite(existingThumbnail) && existingThumbnail > 0) {
-      if (existingThumbnail <= thumbnailSize) return parsed.toString()
+    if (/\/optimized\//i.test(parsed.pathname)) {
+      resolved = parsed.toString()
+    } else {
+      const existingThumbnail = Number(parsed.searchParams.get('thumbnail'))
+      if (Number.isFinite(existingThumbnail) && existingThumbnail > 0) {
+        if (existingThumbnail <= thumbnailSize) {
+          resolved = parsed.toString()
+        } else {
+          parsed.searchParams.set('thumbnail', String(thumbnailSize))
+          resolved = parsed.toString()
+        }
+      } else {
+        parsed.searchParams.set('thumbnail', String(thumbnailSize))
+        resolved = parsed.toString()
+      }
     }
-
-    parsed.searchParams.set('thumbnail', String(thumbnailSize))
-    return parsed.toString()
   } catch {
-    return baseUrl
+    resolved = baseUrl
   }
+
+  setBoundedCache(pickerImageUrlCache, cacheKey, resolved)
+  return resolved
 }
 
 export function getEmojiPickerPreviewUrl(emoji: PickerEmojiSource): string {
   return getEmojiPickerImageUrl(emoji, PREVIEW_THUMBNAIL_SIZE)
 }
 
-export function isMotionHeavyEmoji(emoji: PickerEmojiSource): boolean {
-  const candidates = [emoji.displayUrl, emoji.url].filter(Boolean) as string[]
+function isMotionHeavyUrl(candidate: string): boolean {
+  const cached = motionHeavyUrlCache.get(candidate)
+  if (cached !== undefined) return cached
 
-  return candidates.some(candidate => {
-    try {
-      const parsed = new URL(candidate)
-      return MOTION_HEAVY_EXT_RE.test(parsed.pathname)
-    } catch {
-      return MOTION_HEAVY_EXT_RE.test(candidate)
-    }
-  })
+  let result = false
+  try {
+    const parsed = new URL(candidate)
+    result = MOTION_HEAVY_EXT_RE.test(parsed.pathname)
+  } catch {
+    result = MOTION_HEAVY_EXT_RE.test(candidate)
+  }
+
+  setBoundedCache(motionHeavyUrlCache, candidate, result)
+  return result
+}
+
+export function isMotionHeavyEmoji(emoji: PickerEmojiSource): boolean {
+  if (emoji.displayUrl && isMotionHeavyUrl(emoji.displayUrl)) return true
+  if (emoji.url && isMotionHeavyUrl(emoji.url)) return true
+  return false
 }
 
 export function loadPickerImage(img: HTMLImageElement) {

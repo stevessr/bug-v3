@@ -314,7 +314,7 @@ export function initChatMultiReactor(customEmojis?: string[]): void {
           const element = node as HTMLElement
           if (element.classList?.contains('chat-message-container')) {
             processContainer(element)
-          } else if (element.querySelectorAll) {
+          } else if (element.childElementCount > 0 && element.querySelectorAll) {
             element
               .querySelectorAll<HTMLElement>('.chat-message-container')
               .forEach(processContainer)

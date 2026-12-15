@@ -4,7 +4,7 @@ import { createE, DQSA } from '../../utils/dom/createEl'
 import { setupButtonClickHandler } from './emoji-button'
 import { extractNameFromUrl } from './picture'
 
-import { extractDiscourseUploadMetadata } from '@/utils/discourseUpload'
+import { extractDiscourseUploadMetadata } from '@/utils/discourseUploadMetadata'
 
 declare const chrome: any
 

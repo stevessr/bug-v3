@@ -462,7 +462,11 @@ function observeMenuOpen() {
           if (node.matches(selector)) {
             const isChat = selector.includes('chat-composer')
             injectButtonsToMenu(node, isChat)
+            continue
           }
+
+          // 叶子节点无需执行 querySelector
+          if (node.childElementCount === 0) continue
 
           // 也检查子元素
           const menu = node.querySelector(selector)
@@ -475,13 +479,8 @@ function observeMenuOpen() {
     }
   })
 
-  // 监听 body 和 #d-menu-portals
+  // #d-menu-portals 位于 document.body 内，仅观察 document.body 避免双倍回调
   observer.observe(document.body, { childList: true, subtree: true })
-
-  const portals = document.getElementById('d-menu-portals')
-  if (portals) {
-    observer.observe(portals, { childList: true, subtree: true })
-  }
 
   return observer
 }
