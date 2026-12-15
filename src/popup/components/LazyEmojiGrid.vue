@@ -22,6 +22,14 @@ const props = defineProps<{
 const emit = defineEmits(['select', 'openOptions'])
 
 const usageStore = useEmojiStore()
+const groupNameById = computed(() => {
+  const map = new Map<string, string>()
+  for (const group of usageStore.groups) {
+    map.set(group.id, group.name)
+  }
+  return map
+})
+
 const usageCounts = computed(
   () =>
     new Map(
@@ -31,18 +39,20 @@ const usageCounts = computed(
       ])
     )
 )
-const usageCount = (emoji: Emoji) =>
-  usageCounts.value.get(
-    `${emoji.sourceGroupId || emoji.groupId}:${emoji.sourceEmojiId || emoji.id}`
-  ) ||
-  emoji.usageCount ||
-  0
 
-const emojiTitle = (emoji: Emoji) => {
-  const source =
-    emoji.sourceGroupId && usageStore.groups.find(group => group.id === emoji.sourceGroupId)
-  return source ? `${emoji.name} · ${source.name} · ${usageCount(emoji)}` : emoji.name
-}
+const emojiMetaList = computed(() => {
+  const counts = usageCounts.value
+  const names = groupNameById.value
+  return props.emojis.map(emoji => {
+    const count =
+      counts.get(`${emoji.sourceGroupId || emoji.groupId}:${emoji.sourceEmojiId || emoji.id}`) ||
+      emoji.usageCount ||
+      0
+    const sourceName = emoji.sourceGroupId ? names.get(emoji.sourceGroupId) : undefined
+    const title = sourceName ? `${emoji.name} · ${sourceName} · ${count}` : emoji.name
+    return { emoji, count, title }
+  })
+})
 
 const { emojis, isLoading, favorites, gridColumns, emptyMessage, showAddButton, isActive } =
   toRefs(props)
@@ -143,42 +153,43 @@ const focusLastEmoji = () => {
         :style="`display: grid; grid-template-columns: repeat(${gridColumns}, minmax(0, 1fr)); gap: 12px;`"
         role="row"
       >
-        <a-button
-          v-for="(emoji, index) in emojis"
-          :key="`${emoji.groupId}:${emoji.id}`"
-          @click="$emit('select', emoji)"
+        <button
+          v-for="(item, index) in emojiMetaList"
+          :key="`${item.emoji.groupId}:${item.emoji.id}`"
+          type="button"
+          @click="$emit('select', item.emoji)"
           @keydown="handleKeyNavigation($event, index)"
           :data-emoji-index="index"
           class="emoji-item"
-          :title="emojiTitle(emoji)"
+          :title="item.title"
           role="gridcell"
           tabindex="0"
         >
           <div class="emoji-item-image">
             <CachedImage
-              :src="imageSources.get(emoji.id) || getImageSrcSync(emoji)"
-              :alt="emoji.name"
+              :src="imageSources.get(item.emoji.id) || getImageSrcSync(item.emoji)"
+              :alt="item.emoji.name"
               class="emoji-image"
               loading="lazy"
             />
           </div>
           <!-- Activity indicator for favorites -->
           <div
-            v-if="usageCount(emoji) > 0"
+            v-if="item.count > 0"
             class="emoji-item-badge"
-            :title="t('usageCountTimes', [String(usageCount(emoji))])"
+            :title="t('usageCountTimes', [String(item.count)])"
           >
-            {{ usageCount(emoji) > 99 ? '99+' : usageCount(emoji) }}
+            {{ item.count > 99 ? '99+' : item.count }}
           </div>
           <!-- Star icon for favorites without usage count -->
-          <div v-else-if="favorites.has(emoji.id)" class="emoji-item-star">
+          <div v-else-if="favorites.has(item.emoji.id)" class="emoji-item-star">
             <svg class="w-2 h-2 text-white" fill="currentColor" viewBox="0 0 20 20">
               <path
                 d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"
               />
             </svg>
           </div>
-        </a-button>
+        </button>
       </div>
     </div>
 
@@ -192,9 +203,14 @@ const focusLastEmoji = () => {
         />
       </svg>
       <p class="emoji-grid-empty-text">{{ emptyMessage }}</p>
-      <a-button v-if="showAddButton" @click="$emit('openOptions')" class="emoji-grid-empty-btn">
+      <button
+        v-if="showAddButton"
+        type="button"
+        @click="$emit('openOptions')"
+        class="emoji-grid-empty-btn"
+      >
         {{ t('goAddEmojis') }}
-      </a-button>
+      </button>
     </div>
   </div>
 </template>
@@ -253,9 +269,12 @@ const focusLastEmoji = () => {
 /* Emoji item */
 .emoji-item {
   position: relative;
+  display: block;
   width: 100%;
   height: auto;
   padding: 0;
+  border: none;
+  cursor: pointer;
   border-radius: 0.5rem;
   background-color: transparent;
   transition: background-color 0.2s;
@@ -347,6 +366,10 @@ const focusLastEmoji = () => {
 
 .emoji-grid-empty-btn {
   margin-top: 0.5rem;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--md3-outline-variant);
+  border-radius: 0.375rem;
+  cursor: pointer;
   font-size: 0.75rem;
   color: var(--md3-primary);
   background-color: transparent;

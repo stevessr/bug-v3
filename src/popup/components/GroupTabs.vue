@@ -42,18 +42,20 @@ watch(
     const { getCachedImage } = await import('@/utils/imageCache')
     const newMap = new Map<string, string>()
 
-    for (const group of groupList) {
-      const normalizedIcon = normalizeImageUrl(group.icon)
-      if (normalizedIcon && isImageUrl(normalizedIcon)) {
+    const entries = await Promise.all(
+      groupList.map(async group => {
+        const normalizedIcon = normalizeImageUrl(group.icon)
+        if (!normalizedIcon || !isImageUrl(normalizedIcon)) return null
         try {
           const cachedUrl = await getCachedImage(normalizedIcon)
-          if (cachedUrl) {
-            newMap.set(group.id, cachedUrl)
-          }
+          return cachedUrl ? ([group.id, cachedUrl] as const) : null
         } catch {
-          // 缓存获取失败，使用原始 URL
+          return null
         }
-      }
+      })
+    )
+    for (const entry of entries) {
+      if (entry) newMap.set(entry[0], entry[1])
     }
 
     groupIconSources.value = newMap
@@ -122,9 +124,10 @@ const focusLastTab = () => {
 
 <template>
   <div class="group-tabs-scroll" role="tablist" :aria-label="t('groupTabs')">
-    <a-button
+    <button
       v-for="(group, index) in groups"
       :key="group.id"
+      type="button"
       @click="setActive(group.id)"
       @keydown="handleKeyNavigation($event, index)"
       :data-tab-index="index"
@@ -149,7 +152,7 @@ const focusLastTab = () => {
         </template>
       </span>
       {{ group.name }}
-    </a-button>
+    </button>
   </div>
 </template>
 
@@ -162,11 +165,15 @@ const focusLastTab = () => {
 }
 
 .group-tab-button {
+  display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
   padding: 0.5rem 0.75rem;
   font-size: 0.75rem;
   font-weight: 500;
+  border: none;
   border-bottom: 2px solid transparent;
+  cursor: pointer;
   transition:
     background-color 0.2s,
     border-color 0.2s,

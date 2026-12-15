@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { ConfigProvider as AConfigProvider } from 'ant-design-vue'
-
 import GroupTabs from './components/GroupTabs.vue'
 import LazyEmojiGrid from './components/LazyEmojiGrid.vue'
 import { usePopup } from './usePopup'
@@ -43,166 +41,171 @@ const openDiscourseBrowser = () => {
 </script>
 
 <template>
-  <AConfigProvider>
-    <ErrorBoundary />
-    <div class="popup-container">
-      <!-- Header with scale control -->
-      <div class="popup-header">
-        <div class="popup-header-row">
-          <h2 class="popup-title">
-            {{ t('emojiManagement') }}
-          </h2>
-          <div class="popup-header-actions">
-            <a-button @click="openOptions" class="popup-icon-btn" :title="t('settings')">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
-                ></path>
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
-                ></path>
-              </svg>
-            </a-button>
-            <a-button
-              @click="openOptionsInNewWindow"
-              class="popup-icon-btn"
-              :title="t('openInNewWindow')"
-            >
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
-                ></path>
-              </svg>
-            </a-button>
-            <a-button
-              v-if="enableForumBrowser"
-              @click="openDiscourseBrowser"
-              class="popup-icon-btn"
-              :title="t('openDiscourseBrowser')"
-            >
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M12 3c4.418 0 8 2.239 8 5s-3.582 5-8 5-8-2.239-8-5 3.582-5 8-5zM4 13c0 2.761 3.582 5 8 5s8-2.239 8-5"
-                ></path>
-              </svg>
-            </a-button>
-            <a-button @click="openSidebar" class="popup-icon-btn" :title="t('openSidebar')">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"
-                ></path>
-              </svg>
-            </a-button>
-          </div>
-        </div>
-
-        <!-- Scale Control -->
-        <div class="popup-scale-control">
-          <span class="popup-scale-label">{{ t('zoom') }}：</span>
-          <input
-            v-model.number="localScale"
-            type="range"
-            min="5"
-            max="150"
-            step="5"
-            :title="t('zoomTitle')"
-            class="popup-scale-slider"
-            @input="updateScale"
-            role="slider"
-            :aria-label="t('zoomControl')"
-            aria-valuemin="5"
-            aria-valuemax="150"
-            :aria-valuenow="localScale"
-          />
-          <span class="popup-scale-value">{{ localScale }}%</span>
+  <ErrorBoundary />
+  <div class="popup-container">
+    <!-- Header with scale control -->
+    <div class="popup-header">
+      <div class="popup-header-row">
+        <h2 class="popup-title">
+          {{ t('emojiManagement') }}
+        </h2>
+        <div class="popup-header-actions">
+          <button type="button" @click="openOptions" class="popup-icon-btn" :title="t('settings')">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
+              ></path>
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
+              ></path>
+            </svg>
+          </button>
+          <button
+            type="button"
+            @click="openOptionsInNewWindow"
+            class="popup-icon-btn"
+            :title="t('openInNewWindow')"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
+              ></path>
+            </svg>
+          </button>
+          <button
+            v-if="enableForumBrowser"
+            type="button"
+            @click="openDiscourseBrowser"
+            class="popup-icon-btn"
+            :title="t('openDiscourseBrowser')"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M12 3c4.418 0 8 2.239 8 5s-3.582 5-8 5-8-2.239-8-5 3.582-5 8-5zM4 13c0 2.761 3.582 5 8 5s8-2.239 8-5"
+              ></path>
+            </svg>
+          </button>
+          <button
+            type="button"
+            @click="openSidebar"
+            class="popup-icon-btn"
+            :title="t('openSidebar')"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"
+              ></path>
+            </svg>
+          </button>
         </div>
       </div>
 
-      <!-- Search Bar -->
-      <div v-if="emojiStore.settings.showSearchBar" class="popup-search">
-        <div class="popup-search-wrapper">
-          <input
-            v-model="emojiStore.searchQuery"
-            type="text"
-            :placeholder="t('searchEmojis')"
-            :title="t('searchEmojisTitle')"
-            class="popup-search-input"
-          />
-          <svg class="popup-search-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-            ></path>
-          </svg>
-        </div>
-      </div>
-
-      <!-- Group Tabs -->
-      <GroupTabs
-        :groups="emojiStore.sortedGroups"
-        :activeGroupId="emojiStore.activeGroupId"
-        :setActive="setActiveHandler"
-      />
-
-      <!-- Lazy Emoji Grids: 只渲染当前活动分组，真正的虚拟化 -->
-      <div class="popup-body">
-        <!-- 搜索模式：使用过滤后的表情 -->
-        <template v-if="emojiStore.searchQuery">
-          <LazyEmojiGrid
-            :emojis="emojiStore.filteredEmojis"
-            :isLoading="emojiStore.isLoading"
-            :favorites="emojiStore.favorites"
-            :gridColumns="emojiStore.settings.gridColumns"
-            :emptyMessage="t('noMatchingEmojis')"
-            :showAddButton="false"
-            groupId="search"
-            isActive
-            @select="selectEmoji"
-            @openOptions="openOptions"
-          />
-        </template>
-
-        <!-- 正常模式：只渲染当前活动分组（真正的虚拟化） -->
-        <template v-else>
-          <LazyEmojiGrid
-            :key="emojiStore.activeGroupId"
-            :emojis="emojiStore.activeGroup?.emojis || []"
-            :isLoading="emojiStore.isLoading"
-            :favorites="emojiStore.favorites"
-            :gridColumns="emojiStore.settings.gridColumns"
-            :emptyMessage="t('groupHasNoEmojis')"
-            showAddButton
-            :groupId="emojiStore.activeGroupId"
-            isActive
-            @select="selectEmoji"
-            @openOptions="openOptions"
-          />
-        </template>
-      </div>
-
-      <!-- Copy Success Toast -->
-      <div v-if="showCopyToast" class="popup-toast">
-        {{ t('linkCopiedToClipboard') }}
+      <!-- Scale Control -->
+      <div class="popup-scale-control">
+        <span class="popup-scale-label">{{ t('zoom') }}：</span>
+        <input
+          v-model.number="localScale"
+          type="range"
+          min="5"
+          max="150"
+          step="5"
+          :title="t('zoomTitle')"
+          class="popup-scale-slider"
+          @input="updateScale"
+          role="slider"
+          :aria-label="t('zoomControl')"
+          aria-valuemin="5"
+          aria-valuemax="150"
+          :aria-valuenow="localScale"
+        />
+        <span class="popup-scale-value">{{ localScale }}%</span>
       </div>
     </div>
-  </AConfigProvider>
+
+    <!-- Search Bar -->
+    <div v-if="emojiStore.settings.showSearchBar" class="popup-search">
+      <div class="popup-search-wrapper">
+        <input
+          v-model="emojiStore.searchQuery"
+          type="text"
+          :placeholder="t('searchEmojis')"
+          :title="t('searchEmojisTitle')"
+          class="popup-search-input"
+        />
+        <svg class="popup-search-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+          ></path>
+        </svg>
+      </div>
+    </div>
+
+    <!-- Group Tabs -->
+    <GroupTabs
+      :groups="emojiStore.sortedGroups"
+      :activeGroupId="emojiStore.activeGroupId"
+      :setActive="setActiveHandler"
+    />
+
+    <!-- Lazy Emoji Grids: 只渲染当前活动分组，真正的虚拟化 -->
+    <div class="popup-body">
+      <!-- 搜索模式：使用过滤后的表情 -->
+      <template v-if="emojiStore.searchQuery">
+        <LazyEmojiGrid
+          :emojis="emojiStore.filteredEmojis"
+          :isLoading="emojiStore.isLoading"
+          :favorites="emojiStore.favorites"
+          :gridColumns="emojiStore.settings.gridColumns"
+          :emptyMessage="t('noMatchingEmojis')"
+          :showAddButton="false"
+          groupId="search"
+          isActive
+          @select="selectEmoji"
+          @openOptions="openOptions"
+        />
+      </template>
+
+      <!-- 正常模式：只渲染当前活动分组（真正的虚拟化） -->
+      <template v-else>
+        <LazyEmojiGrid
+          :key="emojiStore.activeGroupId"
+          :emojis="emojiStore.activeGroup?.emojis || []"
+          :isLoading="emojiStore.isLoading"
+          :favorites="emojiStore.favorites"
+          :gridColumns="emojiStore.settings.gridColumns"
+          :emptyMessage="t('groupHasNoEmojis')"
+          showAddButton
+          :groupId="emojiStore.activeGroupId"
+          isActive
+          @select="selectEmoji"
+          @openOptions="openOptions"
+        />
+      </template>
+    </div>
+
+    <!-- Copy Success Toast -->
+    <div v-if="showCopyToast" class="popup-toast">
+      {{ t('linkCopiedToClipboard') }}
+    </div>
+  </div>
 </template>
 
 <style>
@@ -258,7 +261,12 @@ body,
 }
 
 .popup-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 0.25rem;
+  border: 1px solid var(--md3-outline-variant);
+  cursor: pointer;
   color: var(--md3-on-surface-variant);
   background-color: transparent;
   border-radius: 0.25rem;

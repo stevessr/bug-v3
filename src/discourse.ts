@@ -1,22 +1,17 @@
 import { createApp, defineAsyncComponent, h } from 'vue'
 import { createPinia } from 'pinia'
-import { ConfigProvider as AConfigProvider } from 'ant-design-vue'
 
 import './styles/main.ts'
 import './styles/discourse.css'
 
-const DiscourseBrowser = defineAsyncComponent(
-  () => import('./options/components/DiscourseBrowser.vue')
+const DiscourseStandaloneRoot = defineAsyncComponent(
+  () => import('./options/components/DiscourseStandaloneRoot')
 )
 
 const App = {
   name: 'DiscourseStandalone',
   render() {
-    return h(AConfigProvider, null, () =>
-      h('div', { class: 'discourse-standalone' }, [
-        h(DiscourseBrowser, { class: 'discourse-standalone__browser' })
-      ])
-    )
+    return h(DiscourseStandaloneRoot)
   }
 }
 

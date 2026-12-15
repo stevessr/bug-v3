@@ -1,5 +1,5 @@
 import { getForumFromUrl } from './cdnMapping'
-import { extractDiscourseUploadMetadata } from './discourseUpload'
+import { extractDiscourseUploadMetadata } from './discourseUploadMetadata'
 
 import type { UploadPackageFormat } from '@/types/type'
 

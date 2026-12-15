@@ -1,4 +1,4 @@
-import { ref, onMounted, watch } from 'vue'
+import { ref, onMounted, onUnmounted, watch } from 'vue'
 
 import { useEmojiStore } from '@/stores/emojiStore'
 import type { Emoji } from '@/types/type'
@@ -77,9 +77,22 @@ export function usePopup(options?: { manageUrl?: boolean }) {
     }
   )
 
+  let scaleUpdateTimer: ReturnType<typeof setTimeout> | null = null
+
   const updateScale = () => {
-    emojiStore.updateSettings({ imageScale: localScale.value })
+    if (scaleUpdateTimer) clearTimeout(scaleUpdateTimer)
+    scaleUpdateTimer = setTimeout(() => {
+      scaleUpdateTimer = null
+      emojiStore.updateSettings({ imageScale: localScale.value })
+    }, 150)
   }
+
+  onUnmounted(() => {
+    if (scaleUpdateTimer) {
+      clearTimeout(scaleUpdateTimer)
+      scaleUpdateTimer = null
+    }
+  })
 
   const selectEmoji = (emoji: Emoji) => {
     // If emoji has customOutput configured, use it directly
