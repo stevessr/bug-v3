@@ -338,11 +338,35 @@ function addInlineButtonsToAncestors(video: HTMLVideoElement | HTMLImageElement)
   }
 }
 
+const VIDEO_TARGET_SELECTOR = 'video, img[src*="/tweet_video_thumb/"]'
+
+function isVideoTargetElement(el: Element): boolean {
+  if (el.tagName === 'VIDEO') return true
+  if (el.tagName === 'IMG') {
+    const src = el.getAttribute('src') || (el as HTMLImageElement).src || ''
+    return src.includes('/tweet_video_thumb/')
+  }
+  return false
+}
+
+function isVideoAlreadyInjected(video: HTMLVideoElement | HTMLImageElement): boolean {
+  const container =
+    (video.closest('[data-testid="videoPlayer"]') as HTMLElement | null) ||
+    video.parentElement ||
+    video
+  if (!container || !container.classList.contains('x-video-action-host')) return false
+  const toolbar = Array.from(container.children).find(child =>
+    child.classList.contains('x-video-action-toolbar')
+  )
+  return Boolean(
+    toolbar?.querySelector('.x-video-copy-btn') && toolbar.querySelector('.x-video-download-btn')
+  )
+}
+
 function scanAndInjectVideo() {
-  const videos = Array.from(DQSA('video, img[src*="/tweet_video_thumb/"]')) as (
-    HTMLVideoElement | HTMLImageElement
-  )[]
+  const videos = Array.from(DQSA(VIDEO_TARGET_SELECTOR)) as (HTMLVideoElement | HTMLImageElement)[]
   videos.forEach(v => {
+    if (isVideoAlreadyInjected(v)) return
     try {
       const rect = v.getBoundingClientRect()
       if (rect.width < 20 || rect.height < 20) return
@@ -354,29 +378,70 @@ function scanAndInjectVideo() {
 }
 
 function observeVideos(): () => void {
+  let scanTimer: ReturnType<typeof setTimeout> | null = null
+
+  const scheduleScan = () => {
+    if (scanTimer) clearTimeout(scanTimer)
+    scanTimer = setTimeout(() => {
+      scanTimer = null
+      scanAndInjectVideo()
+    }, 120)
+  }
+
   const obs = new MutationObserver(ms => {
     let changed = false
-    ms.forEach(m => {
-      if (m.type === 'childList' || m.type === 'attributes') changed = true
-    })
-    if (changed) setTimeout(scanAndInjectVideo, 120)
+    for (const m of ms) {
+      if (m.type === 'childList') {
+        for (const node of Array.from(m.addedNodes)) {
+          if (node.nodeType !== 1) continue
+          const el = node as Element
+          if (
+            el.classList &&
+            (el.classList.contains('x-video-action-toolbar') ||
+              el.classList.contains('x-video-inline-action') ||
+              el.classList.contains('x-video-action-button'))
+          ) {
+            continue
+          }
+          if (
+            isVideoTargetElement(el) ||
+            (el.childElementCount > 0 && el.querySelector(VIDEO_TARGET_SELECTOR))
+          ) {
+            changed = true
+            break
+          }
+        }
+      } else if (m.type === 'attributes') {
+        const tgt = m.target as Element
+        if (tgt && isVideoTargetElement(tgt)) {
+          changed = true
+        }
+      }
+      if (changed) break
+    }
+    if (changed) scheduleScan()
   })
   obs.observe(document.body, {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['src', 'style', 'class']
+    attributeFilter: ['src', 'poster']
   })
 
   // 返回 disconnect 函数以支持资源清理
   return () => {
+    if (scanTimer) {
+      clearTimeout(scanTimer)
+      scanTimer = null
+    }
     obs.disconnect()
     console.log('[XVideoCopy] MutationObserver disconnected')
   }
 }
 
-// 存储 disconnect 函数以便外部清理
+// 存储 disconnect 函数与初始定时器以便外部清理
 let disconnectObserver: (() => void) | null = null
+let initTimer: ReturnType<typeof setTimeout> | null = null
 
 export function initVideoCopy() {
   try {
@@ -384,8 +449,14 @@ export function initVideoCopy() {
       console.log('[XVideoCopy] skipping init: not X/Twitter host')
       return
     }
-    setTimeout(scanAndInjectVideo, 200)
-    disconnectObserver = observeVideos()
+    if (initTimer) clearTimeout(initTimer)
+    initTimer = setTimeout(() => {
+      initTimer = null
+      scanAndInjectVideo()
+    }, 200)
+    if (!disconnectObserver) {
+      disconnectObserver = observeVideos()
+    }
     console.log('[XVideoCopy] initialized')
   } catch (e) {
     console.error('[XVideoCopy] init failed', e)
@@ -397,6 +468,10 @@ export function initVideoCopy() {
  * 用于热更新或插件卸载时释放资源
  */
 export function cleanupVideoCopy(): void {
+  if (initTimer) {
+    clearTimeout(initTimer)
+    initTimer = null
+  }
   if (disconnectObserver) {
     disconnectObserver()
     disconnectObserver = null

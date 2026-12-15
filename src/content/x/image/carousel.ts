@@ -9,9 +9,77 @@ import {
 import { isImageInjectionEnabled, ImageType } from '../xConfig'
 import { DOA, DQSA, createE } from '../../utils/dom/createEl'
 
-const carouselOverlayMap = new WeakMap<Element, { btn: HTMLElement; raf?: number }>()
+interface OverlayEntry {
+  target: Element
+  btn: HTMLElement
+  position: () => void
+  isVisible: () => boolean
+  cleanup: () => void
+}
+
+const carouselOverlayMap = new WeakMap<Element, OverlayEntry>()
+const activeOverlays = new Set<OverlayEntry>()
 const processedElements = new WeakSet<Element>()
 let carouselHoverStylesInjected = false
+let sharedViewportListenersAttached = false
+let sharedRepositionRaf = 0
+
+function isTouchHoverNone(): boolean {
+  try {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(hover: none)').matches
+  } catch {
+    return false
+  }
+}
+
+function detachSharedViewportListenersIfIdle() {
+  if (!sharedViewportListenersAttached || activeOverlays.size > 0) return
+  window.removeEventListener('scroll', scheduleActiveOverlayReposition, true)
+  window.removeEventListener('resize', scheduleActiveOverlayReposition)
+  if (sharedRepositionRaf) {
+    cancelAnimationFrame(sharedRepositionRaf)
+    sharedRepositionRaf = 0
+  }
+  sharedViewportListenersAttached = false
+}
+
+function cleanupDisconnectedOverlays() {
+  if (activeOverlays.size === 0) return
+  for (const entry of Array.from(activeOverlays)) {
+    if (!entry.target.isConnected) {
+      entry.cleanup()
+    }
+  }
+  detachSharedViewportListenersIfIdle()
+}
+
+function scheduleActiveOverlayReposition() {
+  if (sharedRepositionRaf || activeOverlays.size === 0) return
+  sharedRepositionRaf = requestAnimationFrame(() => {
+    sharedRepositionRaf = 0
+    const alwaysVisible = isTouchHoverNone()
+    for (const entry of Array.from(activeOverlays)) {
+      if (!entry.target.isConnected) {
+        entry.cleanup()
+        continue
+      }
+      if (alwaysVisible || entry.isVisible()) {
+        entry.position()
+      }
+    }
+    detachSharedViewportListenersIfIdle()
+  })
+}
+
+function ensureSharedViewportListeners() {
+  if (sharedViewportListenersAttached) return
+  window.addEventListener('scroll', scheduleActiveOverlayReposition, {
+    capture: true,
+    passive: true
+  })
+  window.addEventListener('resize', scheduleActiveOverlayReposition, { passive: true })
+  sharedViewportListenersAttached = true
+}
 
 function injectCarouselHoverStyles() {
   if (carouselHoverStylesInjected || document.getElementById('x-emoji-carousel-hover-styles'))
@@ -322,47 +390,120 @@ function createCarouselOverlayBtn(data: AddEmojiButtonData, target: Element) {
   wrapper.appendChild(addBtn)
 
   let hideTimer: ReturnType<typeof setTimeout> | undefined
+  let visible = false
+  let lastTop = ''
+  let lastLeft = ''
+  let lastDisplay = ''
+  let resizeObserver: ResizeObserver | null = null
+
+  const cleanup = () => {
+    if (hideTimer) {
+      clearTimeout(hideTimer)
+      hideTimer = undefined
+    }
+    target.removeEventListener('mouseenter', show)
+    target.removeEventListener('mouseleave', hide)
+    wrapper.removeEventListener('mouseenter', show)
+    wrapper.removeEventListener('mouseleave', hide)
+    wrapper.removeEventListener('focusin', show)
+    if (resizeObserver) {
+      resizeObserver.disconnect()
+      resizeObserver = null
+    }
+    if (wrapper.parentElement) wrapper.parentElement.removeChild(wrapper)
+    activeOverlays.delete(entry)
+    carouselOverlayMap.delete(target)
+    clearInjected(target)
+    detachSharedViewportListenersIfIdle()
+  }
+
+  const position = () => {
+    try {
+      if (!target.isConnected) {
+        cleanup()
+        return
+      }
+      const r = target.getBoundingClientRect()
+      const inView =
+        r.width > 0 &&
+        r.height > 0 &&
+        r.bottom >= 0 &&
+        r.top <= window.innerHeight &&
+        r.right >= 0 &&
+        r.left <= window.innerWidth
+      const nextDisplay = inView ? '' : 'none'
+      if (nextDisplay !== lastDisplay) {
+        wrapper.style.display = nextDisplay
+        lastDisplay = nextDisplay
+      }
+      if (!inView) return
+
+      const top = `${Math.max(0, Math.round(window.scrollY + r.top + 6))}px`
+      const left = `${Math.max(0, Math.round(window.scrollX + r.right - wrapper.offsetWidth - 6))}px`
+      if (top !== lastTop) {
+        wrapper.style.top = top
+        lastTop = top
+      }
+      if (left !== lastLeft) {
+        wrapper.style.left = left
+        lastLeft = left
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
   const show = () => {
     if (hideTimer) clearTimeout(hideTimer)
+    visible = true
+    position()
     wrapper.classList.add('is-visible')
   }
   const hide = () => {
     if (hideTimer) clearTimeout(hideTimer)
-    hideTimer = setTimeout(() => wrapper.classList.remove('is-visible'), 140)
+    hideTimer = setTimeout(() => {
+      visible = false
+      wrapper.classList.remove('is-visible')
+    }, 140)
   }
+
+  const entry: OverlayEntry = {
+    target,
+    btn: wrapper,
+    position,
+    isVisible: () => visible || wrapper.matches(':focus-within'),
+    cleanup
+  }
+
   target.addEventListener('mouseenter', show)
   target.addEventListener('mouseleave', hide)
   wrapper.addEventListener('mouseenter', show)
   wrapper.addEventListener('mouseleave', hide)
+  wrapper.addEventListener('focusin', show)
 
   DOA(wrapper)
   markInjected(target)
-  let raf = 0
-  const update = () => {
+  carouselOverlayMap.set(target, entry)
+  activeOverlays.add(entry)
+  ensureSharedViewportListeners()
+
+  if (typeof ResizeObserver !== 'undefined') {
     try {
-      if (!document.body.contains(target)) {
-        cancelAnimationFrame(raf)
-        if (wrapper.parentElement) wrapper.parentElement.removeChild(wrapper)
-        carouselOverlayMap.delete(target)
-        clearInjected(target)
-        return
-      }
-      const r = (target as Element).getBoundingClientRect()
-      const top = Math.max(0, window.scrollY + r.top + 6)
-      const left = Math.max(0, window.scrollX + r.right - wrapper.offsetWidth - 6)
-      wrapper.style.top = top + 'px'
-      wrapper.style.left = left + 'px'
-      const inView =
-        r.bottom >= 0 && r.top <= window.innerHeight && r.right >= 0 && r.left <= window.innerWidth
-      wrapper.style.display = inView ? '' : 'none'
+      resizeObserver = new ResizeObserver(() => {
+        if (entry.isVisible() || isTouchHoverNone()) {
+          scheduleActiveOverlayReposition()
+        }
+      })
+      resizeObserver.observe(target)
     } catch {
-      /* ignore */
+      resizeObserver = null
     }
-    raf = requestAnimationFrame(update)
-    carouselOverlayMap.set(target, { btn: wrapper, raf })
   }
-  raf = requestAnimationFrame(update)
-  carouselOverlayMap.set(target, { btn: wrapper, raf })
+
+  if (isTouchHoverNone()) {
+    requestAnimationFrame(position)
+  }
+
   return wrapper
 }
 
@@ -546,31 +687,11 @@ function addCarouselButtonToEl(el: Element) {
 
     const parent = targetContainer
     const computed = window.getComputedStyle(parent)
-    const shouldUseOverlay = /hidden|auto|scroll/.test(computed.overflow || '') || true
     if (computed.position === 'static' || !computed.position) parent.style.position = 'relative'
 
-    if (shouldUseOverlay) {
-      createCarouselOverlayBtn({ name, url }, parent)
-      markInjected(el, parent)
-      return
-    }
-
-    const btn = createCarouselBtn({ name, url })
-    parent.appendChild(btn)
+    createCarouselOverlayBtn({ name, url }, parent)
     markInjected(el, parent)
-
-    try {
-      const r = btn.getBoundingClientRect()
-      const cx = Math.round(r.left + r.width / 2)
-      const cy = Math.round(r.top + r.height / 2)
-      const topEl = document.elementFromPoint(cx, cy)
-      if (topEl !== btn && !btn.contains(topEl)) {
-        if (btn.parentElement) btn.parentElement.removeChild(btn)
-        createCarouselOverlayBtn({ name, url }, parent)
-      }
-    } catch {
-      /* ignore */
-    }
+    return
   } catch (err) {
     console.log('[XCarousel] Failed to inject button:', err)
   }
@@ -755,58 +876,63 @@ export function observeCarousel() {
 
   if (carouselObserver) return carouselObserver
 
+  const tweetImagesEnabled = isImageInjectionEnabled(ImageType.Tweet)
+
   carouselObserver = new MutationObserver(ms => {
     let needsScan = false
+    let hadRemovals = false
 
     for (const m of ms) {
       // Only react to additions of elements that are <img> or contain <img>
       if (m.type === 'childList') {
+        if (m.removedNodes.length > 0) {
+          hadRemovals = true
+        }
+        if (needsScan) continue
+
         for (const n of Array.from(m.addedNodes)) {
           if (n.nodeType !== 1) continue
           const el = n as Element
-          // Skip if this is our own injected button being added
+          // Skip if this is our own injected button/overlay being added
           if (
             el.classList &&
-            (el.classList.contains('x-emoji-add-btn-carousel') ||
+            (el.classList.contains('x-emoji-overlay-wrapper') ||
+              el.classList.contains('x-emoji-add-btn-carousel') ||
               el.classList.contains('x-emoji-add-btn'))
           ) {
             continue
           }
-          if (el.tagName === 'IMG' || (el.querySelector && el.querySelector('img'))) {
+          // Skip <article> timeline subtrees when tweet image injection is disabled
+          if (!tweetImagesEnabled && (el.tagName === 'ARTICLE' || el.closest('article'))) {
+            continue
+          }
+          if (el.tagName === 'IMG') {
+            needsScan = true
+            break
+          }
+          if (el.childElementCount > 0 && el.querySelector('img')) {
             needsScan = true
             break
           }
         }
-        if (needsScan) break
-      }
-
-      // React to attribute changes only when the target is an <img> or the
-      // attribute change occurs on an element that contains an <img> (e.g. style->background-image)
-      if (m.type === 'attributes') {
+      } else if (m.type === 'attributes' && !needsScan) {
         const tgt = m.target as Element
-        if (!tgt) continue
-        // Skip if this is just adding the 'injected' class to prevent double injection
-        if (m.attributeName === 'class' && tgt.classList.contains('injected')) {
-          continue
-        }
-        // Skip attribute changes on already-injected elements to prevent re-injection
-        if (isInjected(tgt)) {
-          continue
-        }
-        if (tgt.tagName === 'IMG') {
-          // attribute changes on <img> (e.g. src) are relevant
+        if (!tgt || isInjected(tgt)) continue
+        if (!tweetImagesEnabled && tgt.closest('article')) continue
+
+        if (m.attributeName === 'src' && tgt.tagName === 'IMG') {
           needsScan = true
-          break
-        }
-        try {
-          if (tgt.querySelector && tgt.querySelector('img')) {
+        } else if (m.attributeName === 'style') {
+          const bg = (tgt as HTMLElement).style?.backgroundImage
+          if (bg && bg !== 'none') {
             needsScan = true
-            break
           }
-        } catch {
-          /* ignore */
         }
       }
+    }
+
+    if (hadRemovals && activeOverlays.size > 0) {
+      cleanupDisconnectedOverlays()
     }
 
     if (needsScan) {
@@ -827,7 +953,7 @@ export function observeCarousel() {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['src', 'style', 'class']
+      attributeFilter: ['src', 'style']
     })
   } catch {
     // ignore if document.body not ready

@@ -4,7 +4,7 @@
  */
 
 import { createE, DOA } from '../../utils/dom/createEl'
-import { requestSettingFromBackground } from '../../utils/core/requestSetting'
+import { requestSettingsBatch } from '../../utils/core/requestSetting'
 
 import { CONFIG, categoryMap, categoryColors } from './config'
 import { state, saveConfig, loadConfig } from './state'
@@ -23,6 +23,9 @@ import { fetchUser } from './network'
 import { channel, broadcastState, broadcastNewAction } from './sync'
 
 let visualUpdateInterval: ReturnType<typeof setInterval> | null = null
+let visualLoopRaf: number | null = null
+let lastTimerRingPaint = 0
+const TIMER_RING_PAINT_INTERVAL_MS = 100
 const pushedIds = new Set<string>()
 let leaderCheckTimeout: number | null = null
 let shadowRoot: ShadowRoot | null = null
@@ -505,12 +508,22 @@ function renderFeed() {
   // 一次性替换所有内容
   div.textContent = ''
   div.appendChild(fragment)
+
+  if (shouldRunVisualLoops()) {
+    startVisualLoops()
+  } else {
+    stopVisualLoops()
+  }
+}
+
+function shouldRunVisualLoops(): boolean {
+  return Boolean(shadowRoot && !state.isCollapsed && !document.hidden && state.users.length > 0)
 }
 
 function startVisualUpdates() {
   if (visualUpdateInterval) return
   visualUpdateInterval = setInterval(() => {
-    if (!shadowRoot) return
+    if (!shadowRoot || state.isCollapsed || document.hidden || state.users.length === 0) return
     state.users.forEach(u => {
       const timerEl = shadowRoot?.getElementById(`timer-${u}`)
       if (timerEl) {
@@ -569,32 +582,52 @@ function stopVisualUpdates() {
   }
 }
 
-function startVisualLoops() {
-  const updateTimers = () => {
-    if (!shadowRoot) return
-    const now = Date.now()
-    state.users.forEach(u => {
-      const timerEl = shadowRoot?.getElementById(`timer-${u}`)
-      if (!timerEl) return
-      const progressCircle = timerEl.querySelector('.timer-progress')
-      if (!progressCircle) return
-
-      const next = state.nextFetchTime[u]
-      const totalDuration = getUserCycleDuration(u)
-      const circumference = parseFloat(timerEl.getAttribute('data-circumference') || '0')
-
-      if (next) {
-        const remaining = Math.max(0, next - now)
-        const progress = Math.min(1, Math.max(0, remaining / totalDuration))
-        const offset = circumference * (1 - progress)
-        ;(progressCircle as HTMLElement).style.strokeDashoffset = offset.toString()
-      } else {
-        ;(progressCircle as HTMLElement).style.strokeDashoffset = '0'
-      }
-    })
-    requestAnimationFrame(updateTimers)
+function stopVisualLoops() {
+  if (visualLoopRaf !== null) {
+    cancelAnimationFrame(visualLoopRaf)
+    visualLoopRaf = null
   }
-  requestAnimationFrame(updateTimers)
+}
+
+function startVisualLoops() {
+  if (visualLoopRaf !== null || !shouldRunVisualLoops()) return
+  lastTimerRingPaint = 0
+
+  const updateTimers = (timestamp: number) => {
+    if (!shouldRunVisualLoops()) {
+      visualLoopRaf = null
+      return
+    }
+
+    if (timestamp - lastTimerRingPaint >= TIMER_RING_PAINT_INTERVAL_MS) {
+      lastTimerRingPaint = timestamp
+      const now = Date.now()
+      state.users.forEach(u => {
+        const timerEl = shadowRoot?.getElementById(`timer-${u}`)
+        if (!timerEl) return
+        const progressCircle = timerEl.querySelector('.timer-progress') as HTMLElement | null
+        if (!progressCircle) return
+
+        const next = state.nextFetchTime[u]
+        const totalDuration = getUserCycleDuration(u)
+        const circumference = parseFloat(timerEl.getAttribute('data-circumference') || '0')
+
+        const nextOffset = next
+          ? (
+              circumference *
+              (1 - Math.min(1, Math.max(0, Math.max(0, next - now) / totalDuration)))
+            ).toFixed(2)
+          : '0'
+        if (progressCircle.style.strokeDashoffset !== nextOffset) {
+          progressCircle.style.strokeDashoffset = nextOffset
+        }
+      })
+    }
+
+    visualLoopRaf = requestAnimationFrame(updateTimers)
+  }
+
+  visualLoopRaf = requestAnimationFrame(updateTimers)
 }
 
 function createUI() {
@@ -640,11 +673,13 @@ function createUI() {
       state.isCollapsed = bar.classList.contains('collapsed')
       sessionStorage.setItem('ld_is_collapsed', String(state.isCollapsed))
 
-      // 优化：折叠时仅暂停视觉更新，调度器继续运行以监控用户动态
+      // 优化：折叠时暂停所有视觉更新（含倒计时环 rAF），调度器继续运行以监控用户动态
       if (state.isCollapsed) {
         stopVisualUpdates()
+        stopVisualLoops()
       } else {
         startVisualUpdates()
+        startVisualLoops()
       }
     }
   })
@@ -690,8 +725,14 @@ function createUI() {
   }
 
   renderSidebarRows()
-  startVisualLoops()
   window.addEventListener('focus', takeLeadership)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || state.isCollapsed) {
+      stopVisualLoops()
+    } else {
+      startVisualLoops()
+    }
+  })
 
   log('Engine started.', 'success')
 
@@ -699,6 +740,7 @@ function createUI() {
   setInterval(() => scheduler(), 1000)
   if (!state.isCollapsed) {
     startVisualUpdates()
+    startVisualLoops()
   }
 }
 
@@ -724,44 +766,56 @@ export async function initLinuxDoSeeking() {
   state.enableDanmaku = saved.enableDanmaku !== false
   state.hiddenUsers = new Set((saved.hiddenUsers as string[]) || [])
 
-  // 从扩展设置加载用户列表
+  // 从扩展设置批量加载（单次 IPC 替代 9 次串行请求）
   try {
-    const users = await requestSettingFromBackground('linuxDoSeekingUsers')
+    const batch = await requestSettingsBatch([
+      'linuxDoSeekingUsers',
+      'enableLinuxDoSeekingDanmaku',
+      'enableLinuxDoSeekingSysNotify',
+      'enableLinuxDoSeekingNtfy',
+      'linuxDoSeekingNtfyTopic',
+      'linuxDoSeekingNtfyServer',
+      'linuxDoSeekingRefreshIntervalMs',
+      'linuxDoSeekingPosition',
+      'linuxDoSeekingActionFilter'
+    ])
+
+    const users = batch.linuxDoSeekingUsers
     if (Array.isArray(users) && users.length > 0) {
       state.users = users.slice(0, CONFIG.MAX_USERS)
     }
 
-    const enableDanmaku = await requestSettingFromBackground('enableLinuxDoSeekingDanmaku')
+    const enableDanmaku = batch.enableLinuxDoSeekingDanmaku
     if (typeof enableDanmaku === 'boolean') {
       state.enableDanmaku = enableDanmaku
     }
 
-    const enableSysNotify = await requestSettingFromBackground('enableLinuxDoSeekingSysNotify')
+    const enableSysNotify = batch.enableLinuxDoSeekingSysNotify
     if (typeof enableSysNotify === 'boolean') {
       state.enableSysNotify = enableSysNotify
     }
 
-    const enableNtfy = await requestSettingFromBackground('enableLinuxDoSeekingNtfy')
+    const enableNtfy = batch.enableLinuxDoSeekingNtfy
     if (typeof enableNtfy === 'boolean') {
       state.enableNtfy = enableNtfy
     }
 
-    const ntfyTopic = await requestSettingFromBackground('linuxDoSeekingNtfyTopic')
+    const ntfyTopic = batch.linuxDoSeekingNtfyTopic
     if (typeof ntfyTopic === 'string') {
       state.ntfyTopic = ntfyTopic
     }
 
-    const ntfyServer = await requestSettingFromBackground('linuxDoSeekingNtfyServer')
+    const ntfyServer = batch.linuxDoSeekingNtfyServer
     if (typeof ntfyServer === 'string') {
       state.ntfyServer = ntfyServer
     }
 
-    const refreshInterval = await requestSettingFromBackground('linuxDoSeekingRefreshIntervalMs')
+    const refreshInterval = batch.linuxDoSeekingRefreshIntervalMs
     if (typeof refreshInterval === 'number' && refreshInterval >= 10000) {
       state.refreshIntervalMs = refreshInterval
     }
 
-    const position = await requestSettingFromBackground('linuxDoSeekingPosition')
+    const position = batch.linuxDoSeekingPosition
     if (
       position === 'left' ||
       position === 'right' ||
@@ -771,7 +825,7 @@ export async function initLinuxDoSeeking() {
       state.sidebarPosition = position
     }
 
-    const actionFilter = await requestSettingFromBackground('linuxDoSeekingActionFilter')
+    const actionFilter = batch.linuxDoSeekingActionFilter
     if (
       actionFilter === '1' ||
       actionFilter === '4' ||

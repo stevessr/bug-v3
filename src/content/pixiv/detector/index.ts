@@ -110,33 +110,46 @@ function scanForImagePage() {
 function observePixivViewer() {
   const hostname = window.location.hostname.toLowerCase()
   const isImageDomain = hostname.includes('i.pximg.net') || hostname.includes('pximg.net')
+  let scanTimer: ReturnType<typeof setTimeout> | null = null
 
   const observer = new MutationObserver(mutations => {
     let shouldScan = false
-    mutations.forEach(m => {
+    for (const m of mutations) {
       if (m.type === 'childList') {
-        m.addedNodes.forEach(node => {
-          if (node.nodeType === Node.ELEMENT_NODE) {
-            const el = node as Element
+        for (const node of Array.from(m.addedNodes)) {
+          if (node.nodeType !== Node.ELEMENT_NODE) continue
+          const el = node as Element
+          if (
+            el.classList &&
+            (el.classList.contains('emoji-add-link-pixiv') ||
+              el.classList.contains('pixiv-open-in-newtab'))
+          ) {
+            continue
+          }
 
-            if (isImageDomain) {
-              if (el.tagName === 'IMG' || (el.querySelector && el.querySelector('img'))) {
-                shouldScan = true
-              }
-            } else {
-              if (el.getAttribute && el.getAttribute('role') === 'presentation') {
-                shouldScan = true
-              } else if (el.querySelector && el.querySelector('img[src*="i.pximg.net"]')) {
-                shouldScan = true
-              }
+          if (isImageDomain) {
+            if (el.tagName === 'IMG' || (el.childElementCount > 0 && el.querySelector('img'))) {
+              shouldScan = true
+              break
+            }
+          } else {
+            if (el.getAttribute('role') === 'presentation') {
+              shouldScan = true
+              break
+            } else if (el.childElementCount > 0 && el.querySelector('img[src*="i.pximg.net"]')) {
+              shouldScan = true
+              break
             }
           }
-        })
+        }
       }
-    })
+      if (shouldScan) break
+    }
 
     if (shouldScan) {
-      setTimeout(() => {
+      if (scanTimer) clearTimeout(scanTimer)
+      scanTimer = setTimeout(() => {
+        scanTimer = null
         if (isImageDomain) {
           scanForImagePage()
         } else {

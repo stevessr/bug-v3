@@ -306,7 +306,7 @@ async function checkAndExecuteBrowseTasks() {
   }
 }
 
-async function syncScheduledBrowseAlarm() {
+export async function syncScheduledBrowseAlarm() {
   const chromeAPI = getChromeAPI()
   if (!chromeAPI?.alarms) {
     console.warn('[ScheduledBrowse] chrome.alarms API 不可用')
@@ -369,4 +369,8 @@ export function cleanupScheduledBrowse() {
     chromeAPI.alarms.clear(SCHEDULED_BROWSE_ALARM_NAME)
     console.log('[ScheduledBrowse] 自动浏览任务检查器已停止')
   }
+}
+
+export async function triggerScheduledBrowseCheck() {
+  await checkAndExecuteBrowseTasks()
 }

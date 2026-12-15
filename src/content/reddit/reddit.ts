@@ -179,7 +179,7 @@ function scanForRedditImages() {
       const parent = img.parentElement
       if (!parent) continue
       if (
-        parent.querySelector('.reddit-emoji-add') ||
+        parent.querySelector('.reddit-emoji-add-btn') ||
         parent.querySelector('.emoji-add-link-pixiv')
       )
         continue
@@ -197,8 +197,9 @@ function scanForRedditImages() {
   }
 }
 
-/** MutationObserver 引用，用于清理 */
+/** MutationObserver 与防抖定时器引用，用于清理 */
 let redditObserver: MutationObserver | null = null
+let redditScanTimer: ReturnType<typeof setTimeout> | null = null
 
 /** 常量定义 */
 const SCAN_DELAY_MS = 120
@@ -207,18 +208,30 @@ const INIT_DELAY_MS = 200
 function observeReddit() {
   redditObserver = new MutationObserver(ms => {
     let shouldScan = false
-    ms.forEach(m => {
+    for (const m of ms) {
       if (m.type === 'childList') {
-        m.addedNodes.forEach(node => {
-          if (node.nodeType !== Node.ELEMENT_NODE) return
+        for (const node of Array.from(m.addedNodes)) {
+          if (node.nodeType !== Node.ELEMENT_NODE) continue
           const el = node as Element
-          if (isRedditImageContainer(el)) shouldScan = true
-          else if (el.querySelector && el.querySelector('img')) shouldScan = true
-        })
+          if (el.classList?.contains('reddit-emoji-add-btn')) continue
+          if (
+            isRedditImageContainer(el) ||
+            el.tagName === 'IMG' ||
+            (el.childElementCount > 0 && el.querySelector('img'))
+          ) {
+            shouldScan = true
+            break
+          }
+        }
       }
-    })
+      if (shouldScan) break
+    }
     if (shouldScan) {
-      setTimeout(scanForRedditImages, SCAN_DELAY_MS)
+      if (redditScanTimer) clearTimeout(redditScanTimer)
+      redditScanTimer = setTimeout(() => {
+        redditScanTimer = null
+        scanForRedditImages()
+      }, SCAN_DELAY_MS)
     }
   })
 
@@ -229,6 +242,11 @@ function observeReddit() {
  * 清理函数 - 移除所有事件监听器和观察者
  */
 export function cleanupReddit(): void {
+  if (redditScanTimer) {
+    clearTimeout(redditScanTimer)
+    redditScanTimer = null
+  }
+
   // 断开 MutationObserver
   if (redditObserver) {
     redditObserver.disconnect()

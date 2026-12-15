@@ -199,7 +199,7 @@ async function checkAndExecuteTasks() {
   }
 }
 
-async function syncScheduledLikesAlarm() {
+export async function syncScheduledLikesAlarm() {
   const chromeAPI = getChromeAPI()
   if (!chromeAPI?.alarms) {
     console.warn('[ScheduledLikes] chrome.alarms API 不可用')

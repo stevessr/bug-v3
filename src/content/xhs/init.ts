@@ -105,18 +105,6 @@ export function scanAndInjectXhs() {
     }
   })
 
-  console.log(`[XHSOneClick] scanAndInjectXhs found ${set.size} images`)
-
-  // 如果没有找到图片，尝试查找所有图片
-  if (set.size === 0) {
-    console.log('[XHSOneClick] No images found with specific selectors, trying all images')
-    DQSA('img').forEach(img => {
-      if (img instanceof HTMLImageElement && img.src) {
-        console.log('[XHSOneClick] Found image:', img.src, 'class:', img.className)
-      }
-    })
-  }
-
   set.forEach(img => addButtonToXhsImage(img))
 }
 
@@ -136,35 +124,28 @@ function observeXhs() {
         for (const n of Array.from(m.addedNodes)) {
           if (n.nodeType !== 1) continue
           const el = n as Element
+          if (el.classList?.contains('xhs-emoji-add-btn')) continue
 
           // 检查是否是图片或包含图片
           if (el.tagName === 'IMG') {
             needs = true
-            console.log('[XHSOneClick] observeXhs detected IMG element')
             break
           }
 
-          try {
-            if (el.querySelector && el.querySelector('img')) {
-              needs = true
-              console.log('[XHSOneClick] observeXhs detected element with img')
-              break
-            }
-          } catch {
-            /* ignore */
+          if (el.childElementCount > 0 && el.querySelector('img')) {
+            needs = true
+            break
           }
         }
       } else if (m.type === 'attributes') {
         const tgt = m.target as Element
         if (tgt.tagName === 'IMG') {
           needs = true
-          console.log('[XHSOneClick] observeXhs detected attribute change on IMG')
         }
       }
       if (needs) break
     }
     if (needs) {
-      console.log('[XHSOneClick] observeXhs triggering scan')
       if (debounceTimer) clearTimeout(debounceTimer)
       debounceTimer = window.setTimeout(() => {
         scanAndInjectXhs()
@@ -173,7 +154,12 @@ function observeXhs() {
     }
   })
   try {
-    obs.observe(document.body, { childList: true, subtree: true, attributes: true })
+    obs.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['src']
+    })
     console.log('[XHSOneClick] observeXhs observer attached to body')
   } catch (e) {
     console.error('[XHSOneClick] observeXhs failed to attach observer', e)

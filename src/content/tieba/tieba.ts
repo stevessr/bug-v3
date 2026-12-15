@@ -473,6 +473,7 @@ function observeTieba(): void {
 function startKeepAlive(): void {
   if (keepAliveTimer) return
   keepAliveTimer = window.setInterval(() => {
+    if (document.hidden) return
     // Some pages dynamically destroy/recreate DOM nodes; keep re-checking.
     ensureDownloadButton()
     scanTiebaImages()

@@ -1,6 +1,3 @@
-import { handleXVideoRequest } from '../handlers/handleXVideoRequest'
-import { handleAddEmojiFromWeb } from '../handlers/addEmojiFromWeb.ts'
-import { handleUploadAndAddEmoji } from '../handlers/uploadAndAddEmoji.ts'
 import {
   handleAddToFavorites,
   handleGetEmojiData,
@@ -11,11 +8,9 @@ import {
   handlePageFetchRequest,
   handleDiscourseIconSpriteRequest,
   handleDiscourseSiteSettingsRequest,
-  handleLinuxDoUploadRequest,
   handleLinuxDoChallengeRequest,
   handleDownloadImage,
   handleCaptureScreenshot,
-  handleAgentDebugRequest,
   handleSiteCookiesRequest,
   handleAgentWorkflowRequest,
   setupAgentWorkflows,
@@ -27,7 +22,6 @@ import {
   handleProxyFetchRequest,
   handleProxyImageRequest
 } from '../handlers/main.ts'
-import { handleXVideoMedia } from '../handlers/handleXVideoMedia.ts'
 
 import { getChromeAPI } from './main.ts'
 
@@ -35,6 +29,22 @@ import type { BackgroundMessage, TypedMessage, MessageResponse } from '@/types/m
 
 // Re-export 给 background 入口使用的同步 setup
 export { setupStorageChangeListener, setupContextMenu, setupPeriodicCleanup, setupAgentWorkflows }
+
+function runLazyHandler<T>(
+  loader: () => Promise<T>,
+  invoke: (mod: T) => Promise<void> | void,
+  sendResponse: (resp: MessageResponse) => void,
+  fallbackError: string
+) {
+  void loader()
+    .then(mod => invoke(mod))
+    .catch((error: unknown) => {
+      sendResponse({
+        success: false,
+        error: error instanceof Error ? error.message : fallbackError
+      })
+    })
+}
 
 function loadMcpBridge() {
   return import('../handlers/mcpBridge.ts')
@@ -163,7 +173,12 @@ export function setupMessageListener() {
 
           case 'LINUX_DO_UPLOAD':
             if ('options' in typedMsg) {
-              handleLinuxDoUploadRequest((typedMsg as any).options, sendResponse)
+              runLazyHandler(
+                () => import('../handlers/handleLinuxDoUploadRequest'),
+                mod => mod.handleLinuxDoUploadRequest((typedMsg as any).options, sendResponse),
+                sendResponse,
+                'Failed to load upload handler'
+              )
               return true
             } else {
               sendResponse({ success: false, error: 'Missing options for LINUX_DO_UPLOAD' })
@@ -175,11 +190,21 @@ export function setupMessageListener() {
             return true
 
           case 'X_VIDEO_RESOLVE':
-            void handleXVideoRequest(typedMsg as any, sender, sendResponse)
+            runLazyHandler(
+              () => import('../handlers/handleXVideoRequest'),
+              mod => mod.handleXVideoRequest(typedMsg as any, sender, sendResponse),
+              sendResponse,
+              'Failed to load X video resolver'
+            )
             return true
 
           case 'X_VIDEO_MEDIA':
-            void handleXVideoMedia(typedMsg, sender, sendResponse)
+            runLazyHandler(
+              () => import('../handlers/handleXVideoMedia'),
+              mod => mod.handleXVideoMedia(typedMsg, sender, sendResponse),
+              sendResponse,
+              'Failed to load X video media handler'
+            )
             return true
 
           case 'downloadImage':
@@ -205,7 +230,12 @@ export function setupMessageListener() {
           case 'AGENT_DEBUG_STOP':
           case 'AGENT_DEBUG_ENSURE_PERMISSION':
           case 'AGENT_DEBUG_HAS_PERMISSION':
-            void handleAgentDebugRequest(typedMsg as any, sendResponse as any)
+            runLazyHandler(
+              () => import('../handlers/agentDebugger'),
+              mod => mod.handleAgentDebugRequest(typedMsg as any, sendResponse as any),
+              sendResponse,
+              'Failed to load agent debugger'
+            )
             return true
           case 'SITE_COOKIES_HAS_PERMISSION':
           case 'SITE_COOKIES_ENSURE_PERMISSION':
@@ -299,7 +329,12 @@ export function setupMessageListener() {
 
           case 'ADD_EMOJI_FROM_WEB':
             if ('payload' in typedMsg && (typedMsg as any).payload?.emojiData) {
-              handleAddEmojiFromWeb((typedMsg as any).payload.emojiData, sendResponse)
+              runLazyHandler(
+                () => import('../handlers/addEmojiFromWeb'),
+                mod => mod.handleAddEmojiFromWeb((typedMsg as any).payload.emojiData, sendResponse),
+                sendResponse,
+                'Failed to load add-emoji handler'
+              )
               return true
             } else {
               sendResponse({ success: false, error: 'Missing emojiData for ADD_EMOJI_FROM_WEB' })
@@ -308,7 +343,12 @@ export function setupMessageListener() {
 
           case 'UPLOAD_AND_ADD_EMOJI':
             if ('payload' in typedMsg) {
-              handleUploadAndAddEmoji(typedMsg as any, sendResponse)
+              runLazyHandler(
+                () => import('../handlers/uploadAndAddEmoji'),
+                mod => mod.handleUploadAndAddEmoji(typedMsg as any, sendResponse),
+                sendResponse,
+                'Failed to load upload service'
+              )
               return true
             } else {
               sendResponse({ success: false, error: 'Missing payload for UPLOAD_AND_ADD_EMOJI' })

@@ -265,7 +265,7 @@ async function appendNavigation(tabId: number, rawUrl: string): Promise<void> {
 
 const alarmNameForSchedule = (scheduleId: string) => `${WORKFLOW_ALARM_PREFIX}${scheduleId}`
 
-async function syncWorkflowAlarms(): Promise<void> {
+export async function syncWorkflowAlarms(): Promise<void> {
   if (!chrome.alarms) return
   const schedules = await loadAgentWorkflowSchedules()
   const expected = new Set(
@@ -480,27 +480,39 @@ export async function handleAgentWorkflowRequest(
   }
 }
 
+export function handleRecordedTabNavigation(tabId: number, url: string): Promise<void> {
+  return runInRecordingQueue(() => appendNavigation(tabId, url))
+}
+
+export function handleRecordedTabRemoved(tabId: number): Promise<void> {
+  return runInRecordingQueue(async () => {
+    const session = await readRecordingSession()
+    if (session?.tabId === tabId) await writeRecordingSession(null)
+  })
+}
+
+export function handleWorkflowAlarm(alarmName: string): void {
+  if (!alarmName.startsWith(WORKFLOW_ALARM_PREFIX)) return
+  void executeScheduledWorkflow(alarmName.slice(WORKFLOW_ALARM_PREFIX.length), {
+    advanceSchedule: true
+  })
+}
+
 export function setupAgentWorkflows(): void {
   if (chrome.tabs?.onUpdated) {
     chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
       if (!changeInfo.url) return
-      void runInRecordingQueue(() => appendNavigation(tabId, changeInfo.url as string))
+      void handleRecordedTabNavigation(tabId, changeInfo.url as string)
     })
   }
   if (chrome.tabs?.onRemoved) {
     chrome.tabs.onRemoved.addListener(tabId => {
-      void runInRecordingQueue(async () => {
-        const session = await readRecordingSession()
-        if (session?.tabId === tabId) await writeRecordingSession(null)
-      })
+      void handleRecordedTabRemoved(tabId)
     })
   }
   if (chrome.alarms?.onAlarm) {
     chrome.alarms.onAlarm.addListener(alarm => {
-      if (!alarm.name.startsWith(WORKFLOW_ALARM_PREFIX)) return
-      void executeScheduledWorkflow(alarm.name.slice(WORKFLOW_ALARM_PREFIX.length), {
-        advanceSchedule: true
-      })
+      handleWorkflowAlarm(alarm.name)
     })
   }
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
