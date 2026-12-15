@@ -12,6 +12,8 @@ const DEFAULT_ICON = {
 }
 
 let suggestionBox: HTMLDivElement | null = null
+let isBoxVisible = false
+let activeEditorEl: HTMLTextAreaElement | HTMLElement | null = null
 let activeSuggestionIndex = 0
 
 // Callouts only exist inside blockquotes, so the trigger must be a blockquote
@@ -66,6 +68,17 @@ function createSuggestionBox() {
   suggestionBox = createE('div', {
     id: 'callout-suggestion-box-en'
   })
+  suggestionBox.style.display = 'none'
+  // 事件委托：仅在容器创建时绑定一次，替代每次更新列表为每个候选项逐一添加监听器
+  suggestionBox.addEventListener('mousedown', e => {
+    const item = (e.target as Element | null)?.closest<HTMLElement>('.suggestion-item-en')
+    if (!item || !activeEditorEl) return
+    e.preventDefault()
+    const key = item.dataset.key
+    if (!key) return
+    applyCompletion(activeEditorEl, key)
+    hideSuggestionBox()
+  })
   DOA(suggestionBox)
   injectStyles()
 }
@@ -109,6 +122,9 @@ function injectStyles() {
 }
 
 function hideSuggestionBox() {
+  if (!isBoxVisible) return
+  isBoxVisible = false
+  activeEditorEl = null
   if (suggestionBox) suggestionBox.style.display = 'none'
 }
 
@@ -310,16 +326,7 @@ function updateSuggestionBox(element: HTMLTextAreaElement | HTMLElement, matches
     .join('')
 
   suggestionBox.innerHTML = htmlContent
-
-  suggestionBox.querySelectorAll('.suggestion-item-en').forEach(item => {
-    item.addEventListener('mousedown', e => {
-      e.preventDefault()
-      const idx = (item as HTMLElement).dataset.key
-      if (!idx) return
-      applyCompletion(element, idx)
-      hideSuggestionBox()
-    })
-  })
+  activeEditorEl = element
 
   const cursorPos = getCursorXY(element)
   // cursorPos now contains page coordinates. Position the suggestion box
@@ -341,6 +348,7 @@ function updateSuggestionBox(element: HTMLTextAreaElement | HTMLElement, matches
   suggestionBox.style.left = `${left}px`
   suggestionBox.style.top = `${top}px`
   suggestionBox.style.display = 'block'
+  isBoxVisible = true
   activeSuggestionIndex = 0
   updateActiveSuggestion()
 }
@@ -354,9 +362,14 @@ function handleInput(event: Event) {
     const textarea = target as HTMLTextAreaElement
     const text = textarea.value
     const selectionStart = textarea.selectionStart || 0
-    const textBeforeCursor = text.substring(0, selectionStart)
-    // 仅当当前行以 "> "（引用）开头时才触发，支持半角/全角左括号，'!' 可选
-    const linePrefix = textBeforeCursor.slice(textBeforeCursor.lastIndexOf('\n') + 1)
+    // 仅截取当前行光标前的片段，避免长文每次按键拷贝整段文本
+    const lineStart = selectionStart > 0 ? text.lastIndexOf('\n', selectionStart - 1) + 1 : 0
+    const linePrefix = text.slice(lineStart, selectionStart)
+    // 快速路径：非引用行（不含 '>'）直接跳过正则匹配
+    if (!linePrefix.includes('>')) {
+      hideSuggestionBox()
+      return
+    }
     const match = linePrefix.match(TEXTAREA_TRIGGER)
     if (match) {
       const keyword = match[1].toLowerCase()
@@ -394,7 +407,7 @@ function handleInput(event: Event) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (!suggestionBox || suggestionBox.style.display === 'none') return
+  if (!isBoxVisible || !suggestionBox) return
   const items = suggestionBox.querySelectorAll<HTMLDivElement>('.suggestion-item-en')
   if (items.length === 0) return
   if (['ArrowDown', 'ArrowUp', 'Tab', 'Enter', 'Escape'].includes(event.key)) {
@@ -438,6 +451,7 @@ export function initCalloutSuggestions() {
     DAEL('input', handleInput, true)
     DAEL('keydown', handleKeydown, true)
     DAEL('click', (e: Event) => {
+      if (!isBoxVisible) return
       if (
         (e.target as Element)?.tagName !== 'TEXTAREA' &&
         !suggestionBox?.contains(e.target as Node)

@@ -27,6 +27,7 @@ let recentColors: string[] = []
 let currentFormat: ColorFormat = 'hex'
 
 let suggestionBox: HTMLDivElement | null = null
+let isBoxVisible = false
 let navItems: HTMLElement[] = []
 // 菜单内全部可交互元素（格式按钮 / 色块 / 颜色行 / 工具按钮），按 DOM 顺序用于焦点遍历
 let navSequence: HTMLElement[] = []
@@ -153,8 +154,10 @@ async function loadState() {
   }
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw)
-      hydrate(isStoredColorState(JSON.parse(raw)) ? (JSON.parse(raw) as StoredColorState) : null)
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw)
+      hydrate(isStoredColorState(parsed) ? parsed : null)
+    }
   } catch {
     // ignore
   }
@@ -195,6 +198,12 @@ function recordRecent(hex: string) {
 // 返回 start = 左括号在文本中的下标，keyword = 前缀 co 之后的过滤关键字。
 // 半角/全角左括号都支持，方便中文输入法下直接使用。
 function matchColorTrigger(before: string, pos: number): { start: number; keyword: string } | null {
+  if (before.length < 3) return null
+  const lastCode = before.charCodeAt(before.length - 1)
+  // 末位必须是 ASCII 字母（A-Z 或 a-z），否则不可能匹配 [co...
+  if (!((lastCode >= 65 && lastCode <= 90) || (lastCode >= 97 && lastCode <= 122))) {
+    return null
+  }
   const m = before.match(/[［【[]([a-zA-Z]{1,10})$/)
   if (!m) return null
   const token = m[1].toLowerCase()
@@ -225,6 +234,14 @@ function getColorTriggerFromProseMirror(
   if (!selection || selection.rangeCount === 0) return null
   const range = selection.getRangeAt(0)
   if (!range.collapsed || !editor.contains(range.commonAncestorContainer)) return null
+  // 快速路径：当光标位于文本节点内且紧邻字符不是 ASCII 字母时，无需创建 Range 或遍历祖先
+  if (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
+    const text = range.startContainer.nodeValue || ''
+    const code = text.charCodeAt(range.startOffset - 1)
+    if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122))) {
+      return null
+    }
+  }
   const block = proseBlockFor(range, editor)
   // 代码块里的 [co 只是普通文本，不弹补全
   if (block.closest('pre') || block.closest('code')) return null
@@ -705,14 +722,66 @@ function injectStyles() {
   ESI(STYLES_ID, css)
 }
 
+function bindDelegatedMenuEvents(box: HTMLDivElement) {
+  // 统一事件委托：仅在创建容器时注册一次，替代每次 renderMenu 为 300+ 颜色项逐一绑定监听器
+  box.addEventListener('mousedown', e => {
+    const target = e.target as Element | null
+    if (target?.closest('.cs-format-btn, .cs-item, #cs-palette-btn, #cs-eyedropper-btn')) {
+      e.preventDefault()
+    }
+  })
+
+  box.addEventListener('click', e => {
+    const target = e.target as Element | null
+    if (!target) return
+
+    const formatBtn = target.closest<HTMLButtonElement>('.cs-format-btn')
+    if (formatBtn) {
+      e.preventDefault()
+      const fmt = formatBtn.dataset.fmt
+      if (fmt !== 'hex' && fmt !== 'rgb' && fmt !== 'hsl') return
+      currentFormat = fmt
+      persistState()
+      renderMenu(lastKeyword)
+      updateActiveItem()
+      // 键盘 Enter 激活时 DOM 已重建，恢复该按钮焦点以便继续纯键盘操作
+      const again = box.querySelector<HTMLButtonElement>(`.cs-format-btn[data-fmt="${fmt}"]`)
+      if (!document.activeElement || document.activeElement === document.body) again?.focus()
+      return
+    }
+
+    const colorItem = target.closest<HTMLElement>('.cs-item')
+    if (colorItem) {
+      e.preventDefault()
+      insertColorFromHex(colorItem.dataset.hex || '')
+      return
+    }
+
+    if (target.closest('#cs-palette-btn')) {
+      e.preventDefault()
+      openPalette()
+      return
+    }
+
+    if (target.closest('#cs-eyedropper-btn')) {
+      e.preventDefault()
+      openEyeDropper()
+    }
+  })
+}
+
 function createSuggestionBox() {
   if (suggestionBox) return
   suggestionBox = createE('div', { id: BOX_ID })
+  suggestionBox.style.display = 'none'
+  bindDelegatedMenuEvents(suggestionBox)
   DOA(suggestionBox)
   injectStyles()
 }
 
 function hideSuggestionBox() {
+  if (!isBoxVisible && !palettePanel && !savedColorInsertion) return
+  isBoxVisible = false
   if (suggestionBox) suggestionBox.style.display = 'none'
   palettePanel?.remove()
   palettePanel = null
@@ -785,7 +854,6 @@ function renderMenu(keyword: string) {
     </div>
   `
 
-  bindMenuEvents()
   navItems = Array.from(suggestionBox.querySelectorAll<HTMLElement>('.cs-item'))
   navSequence = Array.from(
     suggestionBox.querySelectorAll<HTMLElement>('.cs-format-btn, .cs-tool, .cs-item')
@@ -793,62 +861,12 @@ function renderMenu(keyword: string) {
   activeIndex = 0
 }
 
-function bindMenuEvents() {
-  if (!suggestionBox) return
-
-  // 格式切换：重渲染菜单并保持当前过滤关键字
-  suggestionBox.querySelectorAll<HTMLButtonElement>('.cs-format-btn').forEach(btn => {
-    btn.addEventListener('mousedown', e => e.preventDefault())
-    btn.addEventListener('click', e => {
-      e.preventDefault()
-      const fmt = btn.dataset.fmt
-      if (fmt !== 'hex' && fmt !== 'rgb' && fmt !== 'hsl') return
-      currentFormat = fmt
-      persistState()
-      renderMenu(lastKeyword)
-      updateActiveItem()
-      // 键盘 Enter 激活时 DOM 已重建，恢复该按钮焦点以便继续纯键盘操作
-      const box = suggestionBox
-      const again = box?.querySelector<HTMLButtonElement>(`.cs-format-btn[data-fmt="${fmt}"]`)
-      if (!document.activeElement || document.activeElement === document.body) again?.focus()
-    })
-  })
-
-  // 颜色项（快捷插入 + 最近使用 + 经典列表）
-  suggestionBox.querySelectorAll<HTMLElement>('.cs-item').forEach(item => {
-    item.addEventListener('mousedown', e => e.preventDefault())
-    item.addEventListener('click', e => {
-      e.preventDefault()
-      insertColorFromHex(item.dataset.hex || '')
-    })
-  })
-
-  // 调色盘
-  const paletteBtn = suggestionBox.querySelector<HTMLButtonElement>('#cs-palette-btn')
-  if (paletteBtn) {
-    paletteBtn.addEventListener('mousedown', e => e.preventDefault())
-    paletteBtn.addEventListener('click', e => {
-      e.preventDefault()
-      openPalette()
-    })
-  }
-
-  // 屏幕取色
-  const dropperBtn = suggestionBox.querySelector<HTMLButtonElement>('#cs-eyedropper-btn')
-  if (dropperBtn) {
-    dropperBtn.addEventListener('mousedown', e => e.preventDefault())
-    dropperBtn.addEventListener('click', e => {
-      e.preventDefault()
-      openEyeDropper()
-    })
-  }
-}
-
 function positionSuggestionBox(editor: EditorEl) {
   if (!suggestionBox) return
   // 先以隐藏可见方式渲染以便测量尺寸
   suggestionBox.style.visibility = 'hidden'
   suggestionBox.style.display = 'block'
+  isBoxVisible = true
   const boxRect = suggestionBox.getBoundingClientRect()
 
   const caret = getCaretXY(editor)
@@ -938,7 +956,9 @@ function handleInput(event: Event) {
 
   if (target instanceof HTMLTextAreaElement) {
     const pos = target.selectionStart || 0
-    const trig = matchColorTrigger(target.value.slice(0, pos), pos)
+    // 触发词最长 11 字符（[ + 10 字母），仅截取光标前 12 字符避免长文每次按键拷贝全文
+    const tail = target.value.slice(Math.max(0, pos - 12), pos)
+    const trig = matchColorTrigger(tail, pos)
     if (!trig) {
       hideSuggestionBox()
       return
@@ -984,7 +1004,7 @@ function moveMenuFocus(current: HTMLElement | null, dir: 1 | -1) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (!suggestionBox || suggestionBox.style.display === 'none') return
+  if (!isBoxVisible || !suggestionBox) return
   const target = event.target as Element | null
 
   // --- 焦点在菜单内：↑/↓ 移动焦点，Esc 关闭并回到编辑器；Enter/Space/Tab 走原生按钮行为 ---
@@ -1047,6 +1067,7 @@ export function initColorSuggestions() {
     DAEL(
       'click',
       (e: Event) => {
+        if (!isBoxVisible) return
         const t = e.target as Element | null
         if (t && suggestionBox?.contains(t)) return
         if (t && t === paletteInput) return
