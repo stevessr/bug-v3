@@ -5,7 +5,7 @@
  * 每个 agent 执行有独立的上下文边界
  */
 
-import { nanoid } from 'nanoid'
+import { nanoid } from '../utils/nanoid'
 
 import {
   setRuntimeContext,

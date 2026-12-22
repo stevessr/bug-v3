@@ -424,7 +424,7 @@ export default defineConfig(({ mode }) => {
         dts: isFastBuild ? false : 'src/components.d.ts',
         resolvers: [
           AntDesignVueResolver({
-            importStyle: 'less',
+            importStyle: 'css-in-js',
             resolveIcons: true
           })
         ]
@@ -550,12 +550,6 @@ export default defineConfig(({ mode }) => {
                       priority: 19
                     },
                     {
-                      name: 'vendor-editor',
-                      test: /[\\/]node_modules[\\/](?:rehype-parse|rehype-stringify|unified|hast-[^\\/]+|unist-[^\\/]+|parse5|vfile|property-information)[\\/]/,
-                      priority: 18,
-                      maxSize: 850 * 1024
-                    },
-                    {
                       name: 'vendor-image',
                       test: /[\\/]node_modules[\\/](?:@jsquash|@ffmpeg)[\\/]/,
                       priority: 15
@@ -564,21 +558,6 @@ export default defineConfig(({ mode }) => {
                       name: 'vendor-katex',
                       test: /[\\/]node_modules[\\/]katex[\\/]/,
                       priority: 12
-                    },
-                    {
-                      name: 'vendor-dexie',
-                      test: /[\\/]node_modules[\\/]dexie[\\/]/,
-                      priority: 12
-                    },
-                    {
-                      name: 'vendor-zod',
-                      test: /[\\/]node_modules[\\/]zod[\\/]/,
-                      priority: 12
-                    },
-                    {
-                      name: 'vendor-utils',
-                      test: /[\\/]node_modules[\\/](?:dayjs|lodash|nanoid|typeit)[\\/]/,
-                      priority: 10
                     }
                     // Modules not captured above are split by Rolldown's
                     // automatic chunking instead of a monolithic vendor chunk.

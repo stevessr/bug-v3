@@ -4,7 +4,7 @@
  * 基于 MCP 工具自动生成 skills，支持内置和自定义 skills
  */
 
-import { nanoid } from 'nanoid'
+import { nanoid } from '../utils/nanoid'
 
 import type { McpServerConfig } from './types'
 import { executeScript, type ScriptContext } from './scriptRunner'

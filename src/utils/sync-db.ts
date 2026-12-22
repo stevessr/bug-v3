@@ -1,39 +1,205 @@
 /**
- * 增量同步数据库 - IndexedDB 存储
- * 使用 Dexie 管理变更记录、版本信息、冲突历史
+ * 增量同步数据库 - 原生 IndexedDB 存储（无 Dexie 依赖）
+ * 保持与既有 EmojiSyncDB schema（对象仓库与索引）完全兼容
  */
-
-import Dexie, { Table } from 'dexie'
 
 import type { DeltaRecord, SyncVersion, ConflictRecord, QueueItem, DeviceInfo } from '@/types/sync'
 
-export class SyncDatabase extends Dexie {
-  // 表定义
-  deltaRecords!: Table<DeltaRecord, string>
-  syncVersions!: Table<SyncVersion, string>
-  conflictHistory!: Table<ConflictRecord, string>
-  offlineQueue!: Table<QueueItem, string>
-  devices!: Table<DeviceInfo, string>
+const DB_NAME = 'EmojiSyncDB'
+const DB_VERSION = 1
+
+function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'))
+  })
+}
+
+function transactionDone(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
+  })
+}
+
+class SyncTable<T extends Record<string, any>, K extends IDBValidKey = string> {
+  constructor(
+    private readonly openDb: () => Promise<IDBDatabase>,
+    private readonly storeName: string
+  ) {}
+
+  async get(key: K): Promise<T | undefined> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readonly')
+    return await requestToPromise(
+      tx.objectStore(this.storeName).get(key) as IDBRequest<T | undefined>
+    )
+  }
+
+  async add(item: T): Promise<K> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readwrite')
+    const key = (await requestToPromise(tx.objectStore(this.storeName).add(item))) as K
+    await transactionDone(tx)
+    return key
+  }
+
+  async put(item: T): Promise<K> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readwrite')
+    const key = (await requestToPromise(tx.objectStore(this.storeName).put(item))) as K
+    await transactionDone(tx)
+    return key
+  }
+
+  async update(key: K, changes: Partial<T>): Promise<number> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readwrite')
+    const store = tx.objectStore(this.storeName)
+    const existing = await requestToPromise(store.get(key) as IDBRequest<T | undefined>)
+    if (!existing) {
+      await transactionDone(tx)
+      return 0
+    }
+    const updated = { ...existing, ...changes }
+    await requestToPromise(store.put(updated))
+    await transactionDone(tx)
+    return 1
+  }
+
+  async delete(key: K): Promise<void> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readwrite')
+    await requestToPromise(tx.objectStore(this.storeName).delete(key))
+    await transactionDone(tx)
+  }
+
+  async clear(): Promise<void> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readwrite')
+    await requestToPromise(tx.objectStore(this.storeName).clear())
+    await transactionDone(tx)
+  }
+
+  async count(): Promise<number> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readonly')
+    return await requestToPromise(tx.objectStore(this.storeName).count())
+  }
+
+  async toArray(): Promise<T[]> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readonly')
+    return await requestToPromise(tx.objectStore(this.storeName).getAll() as IDBRequest<T[]>)
+  }
+
+  async getAllByIndex(indexName: string, query: IDBValidKey | IDBKeyRange): Promise<T[]> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readonly')
+    const index = tx.objectStore(this.storeName).index(indexName)
+    return await requestToPromise(index.getAll(query) as IDBRequest<T[]>)
+  }
+
+  async countByIndex(indexName: string, query: IDBValidKey | IDBKeyRange): Promise<number> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readonly')
+    const index = tx.objectStore(this.storeName).index(indexName)
+    return await requestToPromise(index.count(query))
+  }
+
+  async deleteByIndexRange(indexName: string, range: IDBKeyRange): Promise<number> {
+    const db = await this.openDb()
+    const tx = db.transaction(this.storeName, 'readwrite')
+    const index = tx.objectStore(this.storeName).index(indexName)
+    let deleted = 0
+    await new Promise<void>((resolve, reject) => {
+      const request = index.openCursor(range)
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (!cursor) {
+          resolve()
+          return
+        }
+        cursor.delete()
+        deleted++
+        cursor.continue()
+      }
+      request.onerror = () => reject(request.error ?? new Error('Cursor deletion failed'))
+    })
+    await transactionDone(tx)
+    return deleted
+  }
+}
+
+export class SyncDatabase {
+  private dbPromise: Promise<IDBDatabase> | null = null
+
+  readonly deltaRecords: SyncTable<DeltaRecord, string>
+  readonly syncVersions: SyncTable<SyncVersion, string>
+  readonly conflictHistory: SyncTable<ConflictRecord, string>
+  readonly offlineQueue: SyncTable<QueueItem, string>
+  readonly devices: SyncTable<DeviceInfo, string>
 
   constructor() {
-    super('EmojiSyncDB')
+    const open = () => this.open()
+    this.deltaRecords = new SyncTable<DeltaRecord, string>(open, 'deltaRecords')
+    this.syncVersions = new SyncTable<SyncVersion, string>(open, 'syncVersions')
+    this.conflictHistory = new SyncTable<ConflictRecord, string>(open, 'conflictHistory')
+    this.offlineQueue = new SyncTable<QueueItem, string>(open, 'offlineQueue')
+    this.devices = new SyncTable<DeviceInfo, string>(open, 'devices')
+  }
 
-    this.version(1).stores({
-      // 变更记录表 - 按时间戳、版本号、设备 ID、实体类型索引
-      deltaRecords: 'id, timestamp, version, deviceId, entityType, entityId, [entityType+entityId]',
-
-      // 版本信息表 - 按设备 ID 索引
-      syncVersions: 'deviceId, lastSyncTime',
-
-      // 冲突历史表 - 按时间戳、解决状态、实体 ID 索引
-      conflictHistory: 'id, timestamp, resolved, entityId, [resolved+timestamp]',
-
-      // 离线队列表 - 按创建时间、重试次数索引
-      offlineQueue: 'id, createdAt, retryCount',
-
-      // 设备信息表 - 按设备 ID、最后活跃时间索引
-      devices: 'id, lastSeen'
-    })
+  private open(): Promise<IDBDatabase> {
+    if (!this.dbPromise) {
+      this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+        if (typeof indexedDB === 'undefined') {
+          reject(new Error('IndexedDB is not available'))
+          return
+        }
+        const request = indexedDB.open(DB_NAME, DB_VERSION)
+        request.onupgradeneeded = () => {
+          const db = request.result
+          if (!db.objectStoreNames.contains('deltaRecords')) {
+            const store = db.createObjectStore('deltaRecords', { keyPath: 'id' })
+            store.createIndex('timestamp', 'timestamp', { unique: false })
+            store.createIndex('version', 'version', { unique: false })
+            store.createIndex('deviceId', 'deviceId', { unique: false })
+            store.createIndex('entityType', 'entityType', { unique: false })
+            store.createIndex('entityId', 'entityId', { unique: false })
+            store.createIndex('[entityType+entityId]', ['entityType', 'entityId'], {
+              unique: false
+            })
+          }
+          if (!db.objectStoreNames.contains('syncVersions')) {
+            const store = db.createObjectStore('syncVersions', { keyPath: 'deviceId' })
+            store.createIndex('lastSyncTime', 'lastSyncTime', { unique: false })
+          }
+          if (!db.objectStoreNames.contains('conflictHistory')) {
+            const store = db.createObjectStore('conflictHistory', { keyPath: 'id' })
+            store.createIndex('timestamp', 'timestamp', { unique: false })
+            store.createIndex('resolved', 'resolved', { unique: false })
+            store.createIndex('entityId', 'entityId', { unique: false })
+            store.createIndex('[resolved+timestamp]', ['resolved', 'timestamp'], { unique: false })
+          }
+          if (!db.objectStoreNames.contains('offlineQueue')) {
+            const store = db.createObjectStore('offlineQueue', { keyPath: 'id' })
+            store.createIndex('createdAt', 'createdAt', { unique: false })
+            store.createIndex('retryCount', 'retryCount', { unique: false })
+          }
+          if (!db.objectStoreNames.contains('devices')) {
+            const store = db.createObjectStore('devices', { keyPath: 'id' })
+            store.createIndex('lastSeen', 'lastSeen', { unique: false })
+          }
+        }
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error ?? new Error('Failed to open EmojiSyncDB'))
+      }).catch(error => {
+        this.dbPromise = null
+        throw error
+      })
+    }
+    return this.dbPromise
   }
 
   /**
@@ -41,28 +207,40 @@ export class SyncDatabase extends Dexie {
    */
   async cleanupOldRecords(daysToKeep: number = 30): Promise<number> {
     const cutoffTime = Date.now() - daysToKeep * 24 * 60 * 60 * 1000
-    return await this.deltaRecords.where('timestamp').below(cutoffTime).delete()
+    return await this.deltaRecords.deleteByIndexRange(
+      'timestamp',
+      IDBKeyRange.upperBound(cutoffTime, true)
+    )
   }
 
   /**
    * 获取指定版本之后的所有变更
    */
   async getDeltasSince(version: number): Promise<DeltaRecord[]> {
-    return await this.deltaRecords.where('version').above(version).sortBy('version')
+    const records = await this.deltaRecords.getAllByIndex(
+      'version',
+      IDBKeyRange.lowerBound(version, true)
+    )
+    return records.sort((a, b) => a.version - b.version)
   }
 
   /**
    * 获取指定时间之后的所有变更
    */
   async getDeltasSinceTime(timestamp: number): Promise<DeltaRecord[]> {
-    return await this.deltaRecords.where('timestamp').above(timestamp).sortBy('timestamp')
+    const records = await this.deltaRecords.getAllByIndex(
+      'timestamp',
+      IDBKeyRange.lowerBound(timestamp, true)
+    )
+    return records.sort((a, b) => a.timestamp - b.timestamp)
   }
 
   /**
-   * 获取未解决的冲突
+   * 获取未解决的冲突（兼容布尔 false 与历史数值 0）
    */
   async getUnresolvedConflicts(): Promise<ConflictRecord[]> {
-    return await this.conflictHistory.where('resolved').equals(0).sortBy('timestamp')
+    const all = await this.conflictHistory.toArray()
+    return all.filter(record => !record.resolved).sort((a, b) => a.timestamp - b.timestamp)
   }
 
   /**
@@ -83,7 +261,8 @@ export class SyncDatabase extends Dexie {
    * 获取离线队列中的所有项
    */
   async getQueuedItems(): Promise<QueueItem[]> {
-    return await this.offlineQueue.orderBy('createdAt').toArray()
+    const items = await this.offlineQueue.toArray()
+    return items.sort((a, b) => a.createdAt - b.createdAt)
   }
 
   /**
@@ -115,16 +294,16 @@ export class SyncDatabase extends Dexie {
     queuedItems: number
     devices: number
   }> {
-    const [deltaRecords, unresolvedConflicts, queuedItems, devices] = await Promise.all([
+    const [deltaRecords, conflicts, queuedItems, devices] = await Promise.all([
       this.deltaRecords.count(),
-      this.conflictHistory.where('resolved').equals(0).count(),
+      this.conflictHistory.toArray(),
       this.offlineQueue.count(),
       this.devices.count()
     ])
 
     return {
       deltaRecords,
-      unresolvedConflicts,
+      unresolvedConflicts: conflicts.filter(c => !c.resolved).length,
       queuedItems,
       devices
     }

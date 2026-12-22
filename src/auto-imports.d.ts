@@ -155,6 +155,7 @@ declare global {
   const markImageDomainBlocked: typeof import('./utils/imageCachePolicy').markImageDomainBlocked
   const markRaw: typeof import('vue').markRaw
   const message: typeof import('ant-design-vue').message
+  const nanoid: typeof import('./utils/nanoid').nanoid
   const nextTick: typeof import('vue').nextTick
   const normalizeDiscourseUploadOrigin: typeof import('./utils/discourseInstance').normalizeDiscourseUploadOrigin
   const normalizeDiscourseUploadUrl: typeof import('./utils/discourseUpload').normalizeDiscourseUploadUrl
@@ -504,6 +505,7 @@ declare module 'vue' {
     readonly markImageDomainBlocked: UnwrapRef<typeof import('./utils/imageCachePolicy')['markImageDomainBlocked']>
     readonly markRaw: UnwrapRef<typeof import('vue')['markRaw']>
     readonly message: UnwrapRef<typeof import('ant-design-vue')['message']>
+    readonly nanoid: UnwrapRef<typeof import('./utils/nanoid')['nanoid']>
     readonly nextTick: UnwrapRef<typeof import('vue')['nextTick']>
     readonly normalizeDiscourseUploadOrigin: UnwrapRef<typeof import('./utils/discourseInstance')['normalizeDiscourseUploadOrigin']>
     readonly normalizeDiscourseUploadUrl: UnwrapRef<typeof import('./utils/discourseUpload')['normalizeDiscourseUploadUrl']>

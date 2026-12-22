@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
-import { nanoid } from 'nanoid'
+
+import { nanoid } from '../utils/nanoid'
 
 import { loadAgentSettings, resetAgentSettings, saveAgentSettings } from './storage'
 import type { AgentSettings, ProviderProfile, SubAgentConfig } from './types'

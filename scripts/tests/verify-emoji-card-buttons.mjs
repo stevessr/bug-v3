@@ -1,7 +1,7 @@
 // One-off visual verification: load dist extension, open groups tab, assert
 // edit/delete buttons overlay the emoji image corners (regression guard for
 // the antd .ant-btn position:relative vs @layer utilities cascade bug).
-import { chromium } from 'playwright'
+import { chromium } from '@playwright/test'
 import path from 'path'
 
 const EXTENSION_PATH = path.resolve('./dist')

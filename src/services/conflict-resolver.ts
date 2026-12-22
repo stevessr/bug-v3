@@ -3,8 +3,7 @@
  * 实现三方合并算法和智能冲突检测
  */
 
-import { nanoid } from 'nanoid'
-
+import { nanoid } from '@/utils/nanoid'
 import type {
   DeltaRecord,
   DeltaValue,

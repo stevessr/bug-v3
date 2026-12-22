@@ -28,8 +28,10 @@ function loadTypeScriptModule(relativePath, dependencies = {}) {
   return module.exports
 }
 
+const nanoidModule = loadTypeScriptModule('src/utils/nanoid.ts')
 const vmModule = loadTypeScriptModule('src/agent/browserVm.ts', {
-  './executeActions': { executeAgentActions: async () => [] }
+  './executeActions': { executeAgentActions: async () => [] },
+  '../utils/nanoid': nanoidModule
 })
 const scriptModule = loadTypeScriptModule('src/agent/scriptRunner.ts', {
   './mcpClient': { callMcpTool: async () => ({ result: null }) },

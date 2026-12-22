@@ -1,13 +1,9 @@
-import { unified } from 'unified'
-import rehypeParse from 'rehype-parse'
-import rehypeStringify from 'rehype-stringify'
-import type { Root, Node } from 'hast'
-
 import type { ParsedContent } from '../types'
 import { unwrapDiscourseFaviconProxyUrl } from '../navigation'
 import { sanitizeDiscourseHtml } from '../sanitizeHtml'
 import { rewriteEmojiUrlForCdn } from '../utils'
 
+import { parseHtmlFragment, stringifyHtmlTree, type Node } from './htmlAst'
 import { createParseContext } from './context'
 import { extractCarousels } from './extractCarousels'
 import { extractImageGrid } from './extractImageGrid'
@@ -66,13 +62,9 @@ export const parsePostContent = (cooked: string, baseUrl?: string): ParsedConten
     console.log('[parsePostContent] Input contains spoiler:', sanitizedCooked.substring(0, 500))
   }
 
-  const processor = unified().use(rehypeStringify)
+  const ctx = createParseContext(baseUrl, (node: unknown) => stringifyHtmlTree(node as Node))
 
-  const ctx = createParseContext(baseUrl, (node: unknown) =>
-    String(processor.stringify(node as Root))
-  )
-
-  const tree = unified().use(rehypeParse, { fragment: true }).parse(sanitizedCooked) as Root
+  const tree = parseHtmlFragment(sanitizedCooked)
 
   // Run before image extraction so rendered HTML, lightboxes, and image
   // collections all share the direct source URL.
@@ -92,7 +84,7 @@ export const parsePostContent = (cooked: string, baseUrl?: string): ParsedConten
 
   cleanupMediaNodes(tree)
 
-  const html = String(processor.stringify(tree))
+  const html = stringifyHtmlTree(tree)
 
   if (__ENABLE_LOGGING__ && hasSpoiler) {
     console.log('[parsePostContent] Output HTML:', html.substring(0, 500))

@@ -2,11 +2,10 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { nanoid } from 'nanoid'
 import { message as antMessage } from 'ant-design-vue'
 
+import { nanoid } from '@/utils/nanoid'
 import '@/styles/antdOverrides.css'
-
 import { useAgentSettings } from '@/agent/useAgentSettings'
 import { describeScreenshot, generateChecklist, verifyChecklist } from '@/agent/agentService'
 import { AgentCodex } from '@/agent/agentThread'

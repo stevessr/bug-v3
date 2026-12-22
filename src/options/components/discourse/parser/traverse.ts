@@ -1,5 +1,4 @@
-import type { Node, Parent, Element } from 'hast'
-
+import type { Node, Parent, Element } from './htmlAst'
 import { isElement, isParent } from './astUtils'
 
 export type TraverseHandler = (

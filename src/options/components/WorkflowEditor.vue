@@ -10,8 +10,8 @@ import {
   ThunderboltOutlined
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
-import { nanoid } from 'nanoid'
 
+import { nanoid } from '@/utils/nanoid'
 import type { SkillChain, SkillChainStep, Skill } from '@/agent/skills'
 
 // Props

@@ -1,5 +1,4 @@
-import type { Node, Element, Parent } from 'hast'
-
+import type { Node, Element, Parent } from './htmlAst'
 import { buildLightbox, ParseContext } from './context'
 import {
   findFirst,

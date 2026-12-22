@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, computed } from 'vue'
-import TypeIt from 'typeit'
 
 // 从 package.json 读取版本信息（相对路径从当前文件到项目根）
 import pkg from '../../../package.json'
@@ -65,31 +64,37 @@ const supportedSites = ref([
   'Discourse 论坛',
   '以及更多网站...'
 ])
-// 使用 TypeIt 实现打字机效果
+// 轻量级打字机效果（替代 TypeIt 依赖）
 const fullText =
   'emoji-extension 是一款以本地数据为主的自定义表情管理扩展。你可以导入、整理表情分组，并在支持的网站中快速搜索和插入；同步与论坛上传服务均由你自行配置。'
-const typeEl = ref<HTMLElement | null>(null)
-let typeItInstance: any = null
+const displayedText = ref('')
+const typingDone = ref(false)
+let typingTimer: ReturnType<typeof setTimeout> | null = null
+
+const stopTyping = () => {
+  if (typingTimer !== null) {
+    clearTimeout(typingTimer)
+    typingTimer = null
+  }
+}
 
 onMounted(() => {
-  if (typeEl.value) {
-    typeItInstance = new TypeIt(typeEl.value, {
-      lifeLike: true,
-      speed: 30,
-      cursor: true,
-      waitUntilVisible: true,
-      breakLines: false
-    })
-      .type(fullText)
-      .go()
+  const chars = Array.from(fullText)
+  let index = 0
+  const tick = () => {
+    if (index >= chars.length) {
+      typingDone.value = true
+      typingTimer = null
+      return
+    }
+    displayedText.value += chars[index++]
+    typingTimer = setTimeout(tick, 30)
   }
+  typingTimer = setTimeout(tick, 30)
 })
 
 onBeforeUnmount(() => {
-  if (typeItInstance && typeof typeItInstance.destroy === 'function') {
-    typeItInstance.destroy()
-    typeItInstance = null
-  }
+  stopTyping()
 })
 </script>
 
@@ -108,7 +113,8 @@ onBeforeUnmount(() => {
       </div>
       <div class="p-6">
         <p class="text-gray-600 dark:text-gray-300 leading-relaxed">
-          <span aria-live="polite" ref="typeEl"></span>
+          <span aria-live="polite">{{ displayedText }}</span>
+          <span v-if="!typingDone" class="cursor" aria-hidden="true"></span>
         </p>
       </div>
     </div>

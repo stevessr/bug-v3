@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowReactive, watch } from 'vue'
-import { nanoid } from 'nanoid'
 
 import SkillsSettings from './SkillsSettings.vue'
 
+import { nanoid } from '@/utils/nanoid'
 import { SUPPORTED_PROVIDERS } from '@/agent/piSupport'
 import {
   getAgentFolderRootState,

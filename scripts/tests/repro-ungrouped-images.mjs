@@ -1,6 +1,6 @@
 // Repro: load dist extension, seed ungrouped emojis (linux.do CDN urls) + VALID
 // appSettings with force-indexeddb (proxy/cache path), inspect whether images render.
-import { chromium } from 'playwright'
+import { chromium } from '@playwright/test'
 import path from 'path'
 
 const EXTENSION_PATH = path.resolve('./dist')

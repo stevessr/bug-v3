@@ -3,7 +3,7 @@
  * 生成和管理唯一的设备 ID
  */
 
-import { nanoid } from 'nanoid'
+import { nanoid } from './nanoid'
 
 import { storageGet, storageSet } from '@/utils/simpleStorage'
 

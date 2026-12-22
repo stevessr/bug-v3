@@ -1,10 +1,6 @@
-import { nanoid } from 'nanoid'
-import { z } from 'zod'
+import { nanoid } from '../utils/nanoid'
 
 import type { AgentAction } from './types'
-
-// Disable Zod JIT to avoid eval/new Function in CSP-restricted contexts.
-z.config({ jitless: true })
 
 const ACTION_TYPES = [
   'click',
@@ -44,68 +40,169 @@ const ACTION_TYPES = [
 ] as const
 
 const ACTION_TYPE_SET = new Set<string>(ACTION_TYPES)
+const BEHAVIOR_SET = new Set<string>(['auto', 'smooth'])
+const FORMAT_SET = new Set<string>(['png', 'jpeg'])
+const COLOR_SET = new Set<string>([
+  'grey',
+  'blue',
+  'red',
+  'yellow',
+  'green',
+  'pink',
+  'purple',
+  'cyan',
+  'orange'
+])
 
-const actionSchema = z.object({
-  id: z.string().optional(),
-  type: z.enum(ACTION_TYPES),
-  note: z.string().optional(),
-  tabId: z.number().int().nonnegative().optional(),
-  selector: z.string().optional(),
-  x: z.number().optional(),
-  y: z.number().optional(),
-  button: z.number().optional(),
-  behavior: z.enum(['auto', 'smooth']).optional(),
-  format: z.enum(['png', 'jpeg']).optional(),
-  url: z.string().optional(),
-  active: z.boolean().optional(),
-  pinned: z.boolean().optional(),
-  index: z.number().int().nonnegative().optional(),
-  windowId: z.number().int().optional(),
-  currentWindow: z.boolean().optional(),
-  waitForLoad: z.boolean().optional(),
-  timeoutMs: z.number().optional(),
-  bypassCache: z.boolean().optional(),
-  ms: z.number().optional(),
-  tabIds: z.array(z.number().int().nonnegative()).optional(),
-  groupId: z.number().int().optional(),
-  title: z.string().optional(),
-  color: z
-    .enum(['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'])
-    .optional(),
-  captureConsole: z.boolean().optional(),
-  captureNetwork: z.boolean().optional(),
-  limit: z.number().int().positive().optional(),
-  text: z.string().optional(),
-  clear: z.boolean().optional(),
-  key: z.string().optional(),
-  code: z.string().optional(),
-  ctrlKey: z.boolean().optional(),
-  altKey: z.boolean().optional(),
-  shiftKey: z.boolean().optional(),
-  metaKey: z.boolean().optional(),
-  repeat: z.boolean().optional(),
-  delayMs: z.number().optional(),
-  targetSelector: z.string().optional(),
-  toX: z.number().optional(),
-  toY: z.number().optional(),
-  value: z.string().optional(),
-  label: z.string().optional(),
-  options: z.record(z.string(), z.any()).optional(),
-  rootId: z.string().optional(),
-  rootAlias: z.string().optional(),
-  path: z.string().optional(),
-  recursive: z.boolean().optional(),
-  maxEntries: z.number().optional(),
-  maxBytes: z.number().optional(),
-  content: z.string().optional(),
-  overwrite: z.boolean().optional(),
-  createParents: z.boolean().optional()
-})
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
 
-const listFromString = z.preprocess(
-  value => (typeof value === 'string' ? [value] : value),
-  z.array(z.string())
-)
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value)
+
+const isNonNegativeInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0
+
+const isPositiveInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0
+
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(item => typeof item === 'string')
+
+const validateStringRecord = (value: unknown): Record<string, string> | null => {
+  if (!isPlainObject(value)) return null
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v !== 'string') return null
+    out[k] = v
+  }
+  return out
+}
+
+const validateAction = (value: unknown): AgentAction | null => {
+  if (!isPlainObject(value)) return null
+  if (typeof value.type !== 'string' || !ACTION_TYPE_SET.has(value.type)) return null
+
+  const out: Record<string, unknown> = { type: value.type }
+
+  const stringFields = [
+    'id',
+    'note',
+    'selector',
+    'url',
+    'title',
+    'text',
+    'key',
+    'code',
+    'targetSelector',
+    'value',
+    'label',
+    'rootId',
+    'rootAlias',
+    'path',
+    'content'
+  ]
+  for (const field of stringFields) {
+    const v = value[field]
+    if (v === undefined) continue
+    if (typeof v !== 'string') return null
+    out[field] = v
+  }
+
+  const numberFields = [
+    'x',
+    'y',
+    'button',
+    'timeoutMs',
+    'ms',
+    'delayMs',
+    'toX',
+    'toY',
+    'maxEntries',
+    'maxBytes'
+  ]
+  for (const field of numberFields) {
+    const v = value[field]
+    if (v === undefined) continue
+    if (!isFiniteNumber(v)) return null
+    out[field] = v
+  }
+
+  const nonNegativeIntFields = ['tabId', 'index']
+  for (const field of nonNegativeIntFields) {
+    const v = value[field]
+    if (v === undefined) continue
+    if (!isNonNegativeInt(v)) return null
+    out[field] = v
+  }
+
+  const intFields = ['windowId', 'groupId']
+  for (const field of intFields) {
+    const v = value[field]
+    if (v === undefined) continue
+    if (typeof v !== 'number' || !Number.isInteger(v)) return null
+    out[field] = v
+  }
+
+  if (value.limit !== undefined) {
+    if (!isPositiveInt(value.limit)) return null
+    out.limit = value.limit
+  }
+
+  if (value.tabIds !== undefined) {
+    if (!Array.isArray(value.tabIds) || !value.tabIds.every(isNonNegativeInt)) return null
+    out.tabIds = [...value.tabIds]
+  }
+
+  const boolFields = [
+    'active',
+    'pinned',
+    'currentWindow',
+    'waitForLoad',
+    'bypassCache',
+    'captureConsole',
+    'captureNetwork',
+    'clear',
+    'ctrlKey',
+    'altKey',
+    'shiftKey',
+    'metaKey',
+    'repeat',
+    'recursive',
+    'overwrite',
+    'createParents'
+  ]
+  for (const field of boolFields) {
+    const v = value[field]
+    if (v === undefined) continue
+    if (typeof v !== 'boolean') return null
+    out[field] = v
+  }
+
+  if (value.behavior !== undefined) {
+    if (typeof value.behavior !== 'string' || !BEHAVIOR_SET.has(value.behavior)) return null
+    out.behavior = value.behavior
+  }
+  if (value.format !== undefined) {
+    if (typeof value.format !== 'string' || !FORMAT_SET.has(value.format)) return null
+    out.format = value.format
+  }
+  if (value.color !== undefined) {
+    if (typeof value.color !== 'string' || !COLOR_SET.has(value.color)) return null
+    out.color = value.color
+  }
+  if (value.options !== undefined) {
+    if (!isPlainObject(value.options)) return null
+    out.options = { ...value.options }
+  }
+
+  return out as unknown as AgentAction
+}
+
+const parseListFromString = (value: unknown): string[] | null => {
+  const normalized = typeof value === 'string' ? [value] : value
+  return isStringArray(normalized) ? [...normalized] : null
+}
 
 const normalizeAgentPayload = (payload: unknown): unknown => {
   if (!payload || typeof payload !== 'object') return payload
@@ -384,28 +481,101 @@ const normalizeAgentPayload = (payload: unknown): unknown => {
   return normalized
 }
 
-export const responseSchema = z.object({
-  message: z.string().optional(),
-  actions: z.array(actionSchema).optional(),
-  parallelActions: z.boolean().optional(),
-  thoughts: listFromString.optional(),
-  steps: listFromString.optional(),
-  memory: z
-    .object({
-      set: z.record(z.string(), z.string()).optional(),
-      remove: z.array(z.string()).optional()
-    })
-    .optional(),
-  subagents: z
-    .array(
-      z.object({
-        id: z.string().optional(),
-        name: z.string().optional(),
-        prompt: z.string()
-      })
-    )
-    .optional()
-})
+export const responseSchema = {
+  safeParse(
+    input: unknown
+  ): { success: true; data: AgentToolPayload } | { success: false; error: string } {
+    if (!isPlainObject(input)) {
+      return { success: false, error: 'Payload must be an object' }
+    }
+
+    const data: AgentToolPayload = {}
+
+    if (input.message !== undefined) {
+      if (typeof input.message !== 'string') {
+        return { success: false, error: 'Invalid message field' }
+      }
+      data.message = input.message
+    }
+
+    if (input.actions !== undefined) {
+      if (!Array.isArray(input.actions)) {
+        return { success: false, error: 'Invalid actions field' }
+      }
+      const actions: AgentAction[] = []
+      for (const item of input.actions) {
+        const parsed = validateAction(item)
+        if (!parsed) return { success: false, error: 'Invalid action entry' }
+        actions.push(parsed)
+      }
+      data.actions = actions
+    }
+
+    if (input.parallelActions !== undefined) {
+      if (typeof input.parallelActions !== 'boolean') {
+        return { success: false, error: 'Invalid parallelActions field' }
+      }
+      data.parallelActions = input.parallelActions
+    }
+
+    if (input.thoughts !== undefined) {
+      const thoughts = parseListFromString(input.thoughts)
+      if (!thoughts) return { success: false, error: 'Invalid thoughts field' }
+      data.thoughts = thoughts
+    }
+
+    if (input.steps !== undefined) {
+      const steps = parseListFromString(input.steps)
+      if (!steps) return { success: false, error: 'Invalid steps field' }
+      data.steps = steps
+    }
+
+    if (input.memory !== undefined) {
+      if (!isPlainObject(input.memory)) {
+        return { success: false, error: 'Invalid memory field' }
+      }
+      const memory: NonNullable<AgentToolPayload['memory']> = {}
+      if (input.memory.set !== undefined) {
+        const setMap = validateStringRecord(input.memory.set)
+        if (!setMap) return { success: false, error: 'Invalid memory.set field' }
+        memory.set = setMap
+      }
+      if (input.memory.remove !== undefined) {
+        if (!isStringArray(input.memory.remove)) {
+          return { success: false, error: 'Invalid memory.remove field' }
+        }
+        memory.remove = [...input.memory.remove]
+      }
+      data.memory = memory
+    }
+
+    if (input.subagents !== undefined) {
+      if (!Array.isArray(input.subagents)) {
+        return { success: false, error: 'Invalid subagents field' }
+      }
+      const subagents: NonNullable<AgentToolPayload['subagents']> = []
+      for (const item of input.subagents) {
+        if (!isPlainObject(item) || typeof item.prompt !== 'string') {
+          return { success: false, error: 'Invalid subagent entry' }
+        }
+        if (item.id !== undefined && typeof item.id !== 'string') {
+          return { success: false, error: 'Invalid subagent id' }
+        }
+        if (item.name !== undefined && typeof item.name !== 'string') {
+          return { success: false, error: 'Invalid subagent name' }
+        }
+        subagents.push({
+          ...(item.id !== undefined ? { id: item.id } : {}),
+          ...(item.name !== undefined ? { name: item.name } : {}),
+          prompt: item.prompt
+        })
+      }
+      data.subagents = subagents
+    }
+
+    return { success: true, data }
+  }
+}
 
 export interface AgentToolPayload {
   message?: string

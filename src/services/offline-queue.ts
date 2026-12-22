@@ -3,8 +3,7 @@
  * 管理离线时的变更队列，网络恢复时自动同步
  */
 
-import { nanoid } from 'nanoid'
-
+import { nanoid } from '@/utils/nanoid'
 import { syncDb } from '@/utils/sync-db'
 import { cloudflareSyncService } from '@/utils/cloudflareSync'
 import type { DeltaRecord, QueueItem } from '@/types/sync'

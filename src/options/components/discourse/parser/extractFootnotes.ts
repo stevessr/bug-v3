@@ -1,5 +1,4 @@
-import type { Node, Parent } from 'hast'
-
+import type { Node, Parent } from './htmlAst'
 import {
   getPropString,
   hasClass,

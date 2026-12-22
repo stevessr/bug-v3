@@ -55,7 +55,9 @@ test('visual context validates image data URLs and summaries never retain pixels
 
 test('AgentThread forwards mixed text and images to the browser Agent runtime without flattening pixels', async () => {
   let received
+  const nanoidModule = loadTypeScriptModule('src/utils/nanoid.ts')
   const threadModule = loadTypeScriptModule('src/agent/agentThread.ts', {
+    '../utils/nanoid': nanoidModule,
     './agentService': {
       async runAgentMessage(input, _settings, _subagent, _context, options) {
         received = { input, options }

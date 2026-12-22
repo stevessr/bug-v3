@@ -3,8 +3,5 @@ packages:
 
 allowBuilds:
   core-js: true
-  protobufjs: true
-  typeit: true
-  vue-demi: true
   workerd: true
   esbuild: true

@@ -1,5 +1,4 @@
-import type { Node, Element } from 'hast'
-
+import type { Node, Element } from './htmlAst'
 import { findFirst, getPropString, hasClass, isElement, isParent } from './astUtils'
 
 export const cleanupMediaNodes = (root: Node) => {

@@ -1,6 +1,7 @@
 /* @jsxImportSource vue */
 import { defineComponent, ref, watch, nextTick } from 'vue'
-import dayjs from 'dayjs'
+
+const pad2 = (value: number): string => String(value).padStart(2, '0')
 
 export default defineComponent({
   name: 'InviteExpireDropdown',
@@ -15,10 +16,11 @@ export default defineComponent({
     const rootRef = ref<HTMLElement | null>(null)
 
     const syncFromValue = () => {
-      const parsed = dayjs(props.value)
-      if (!parsed.isValid()) return
-      localDate.value = parsed.format('YYYY-MM-DD')
-      localTime.value = parsed.format('HH:mm:ss')
+      if (!props.value) return
+      const parsed = new Date(props.value)
+      if (Number.isNaN(parsed.getTime())) return
+      localDate.value = `${parsed.getFullYear()}-${pad2(parsed.getMonth() + 1)}-${pad2(parsed.getDate())}`
+      localTime.value = `${pad2(parsed.getHours())}:${pad2(parsed.getMinutes())}:${pad2(parsed.getSeconds())}`
     }
 
     watch(
@@ -45,8 +47,8 @@ export default defineComponent({
         return
       }
       const time = localTime.value || '00:00:00'
-      const composed = dayjs(`${localDate.value}T${time}`)
-      if (composed.isValid()) {
+      const composed = new Date(`${localDate.value}T${time}`)
+      if (!Number.isNaN(composed.getTime())) {
         emit('update:value', composed.toISOString())
       }
       close()

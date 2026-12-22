@@ -1,4 +1,4 @@
-import type { Element, Parent, Root, Node, Properties, Text } from 'hast'
+import type { Element, Parent, Root, Node, Properties, Text } from './htmlAst'
 
 export type Ancestors = Element[]
 
