@@ -9,6 +9,7 @@ import { nanoid } from 'nanoid'
 
 import {
   setRuntimeContext,
+  setRuntimeContextBatch,
   getRuntimeContext,
   clearRuntimeContext,
   loadRuntimeContext,
@@ -125,14 +126,26 @@ export function beginContext(
   contextStack.push(context)
   saveContextStack(contextStack)
 
-  // 设置上下文标识到运行时
-  setRuntimeContext('__context_id', contextId, { type: 'state', ttl: 30 * 60 * 1000 })
-  setRuntimeContext('__context_type', type, { type: 'state', ttl: 30 * 60 * 1000 })
-  setRuntimeContext('__session_id', context.sessionId, { type: 'state', ttl: 30 * 60 * 1000 })
-
+  // 批量设置上下文标识到运行时，避免多次读写序列化
+  const initialRuntimeUpdates: Array<{
+    key: string
+    value: string
+    type: 'state'
+    ttl: number
+  }> = [
+    { key: '__context_id', value: contextId, type: 'state', ttl: 30 * 60 * 1000 },
+    { key: '__context_type', value: type, type: 'state', ttl: 30 * 60 * 1000 },
+    { key: '__session_id', value: context.sessionId, type: 'state', ttl: 30 * 60 * 1000 }
+  ]
   if (context.agentName) {
-    setRuntimeContext('__agent_name', context.agentName, { type: 'state', ttl: 30 * 60 * 1000 })
+    initialRuntimeUpdates.push({
+      key: '__agent_name',
+      value: context.agentName,
+      type: 'state',
+      ttl: 30 * 60 * 1000
+    })
   }
+  setRuntimeContextBatch(initialRuntimeUpdates)
 
   // 如果是隔离模式，清理非持久化的运行时上下文
   if (shouldIsolate) {
@@ -277,18 +290,21 @@ function restoreContextSnapshot(contextId: string): void {
   const runtime = loadRuntimeContext()
   const systemKeys = runtime.filter(e => e.key.startsWith('__'))
 
-  // 清理当前非系统运行时上下文
-  clearRuntimeContext()
-
-  // 恢复系统键
-  for (const entry of systemKeys) {
-    setRuntimeContext(entry.key, entry.value, { type: entry.type, ttl: entry.ttl })
-  }
-
-  // 恢复快照数据
-  for (const [key, value] of Object.entries(snapshot.runtimeContext)) {
-    setRuntimeContext(key, value, { type: 'variable' })
-  }
+  // 一次性恢复系统键与快照数据
+  const updates = [
+    ...systemKeys.map(entry => ({
+      key: entry.key,
+      value: entry.value,
+      type: entry.type,
+      ttl: entry.ttl
+    })),
+    ...Object.entries(snapshot.runtimeContext).map(([key, value]) => ({
+      key,
+      value,
+      type: 'variable' as const
+    }))
+  ]
+  setRuntimeContextBatch(updates, true)
 }
 
 /**

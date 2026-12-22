@@ -84,9 +84,48 @@ async function flushIfNeeded() {
   }
 }
 
+function isTopicRoute(): boolean {
+  return window.location.pathname.includes('/t/')
+}
+
+function isPostRelevantMutation(mutations: MutationRecord[]): boolean {
+  for (const mutation of mutations) {
+    const target = mutation.target
+    if (
+      target instanceof Element &&
+      (target.matches('.post-stream, .topic-post, [data-post-number]') ||
+        Boolean(target.closest('.post-stream')))
+    ) {
+      return true
+    }
+    for (const node of mutation.addedNodes) {
+      if (node.nodeType !== 1) continue
+      const el = node as Element
+      if (
+        el.matches('[data-post-number], .topic-post, .post-stream') ||
+        Boolean(el.querySelector('[data-post-number]'))
+      ) {
+        return true
+      }
+    }
+    for (const node of mutation.removedNodes) {
+      if (node.nodeType !== 1) continue
+      const el = node as Element
+      if (
+        el.matches('[data-post-number], .topic-post, .post-stream') ||
+        Boolean(el.querySelector('[data-post-number]'))
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 export function startReadTracker() {
   if (isTracking) return // already running
 
+  let lastPathname = window.location.pathname
   topicId = readTopicId()
   lastScrolled = Date.now()
   lastTick = Date.now()
@@ -94,20 +133,35 @@ export function startReadTracker() {
 
   // 初始化 post 缓存及 DOM 变更观察器
   refreshPostCache()
-  const postsObserver = new MutationObserver(markPostCacheDirty)
+  const postsObserver = new MutationObserver(mutations => {
+    if (!isTopicRoute()) return
+    if (isPostRelevantMutation(mutations)) {
+      markPostCacheDirty()
+    }
+  })
   postsObserver.observe(document.body, { childList: true, subtree: true })
 
   // 添加滚动监听器（需要保存引用以便清理）
   const scrollHandler = () => {
     lastScrolled = Date.now()
   }
-  window.addEventListener('scroll', scrollHandler)
+  window.addEventListener('scroll', scrollHandler, { passive: true })
 
   // 主计时器
   const mainInterval = setInterval(() => {
     const now = Date.now()
     const delta = now - lastTick
     lastTick = now
+
+    if (document.hidden || !isTopicRoute()) return
+
+    if (window.location.pathname !== lastPathname) {
+      lastPathname = window.location.pathname
+      topicId = readTopicId()
+      timings = {}
+      accumulatedTopicTime = 0
+      postsCacheDirty = true
+    }
 
     // If paused due to no recent scroll, skip
     if (now - lastScrolled > PAUSE_UNLESS_SCROLLED) return

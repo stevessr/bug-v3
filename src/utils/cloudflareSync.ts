@@ -14,9 +14,7 @@ import {
   getAllEmojiGroups,
   getSettings,
   getFavorites,
-  setAllEmojiGroups,
-  setSettings,
-  setFavorites,
+  saveAllData,
   storageGet,
   storageSet,
   storageRemove
@@ -397,12 +395,13 @@ export class CloudflareSyncService {
       // Merge favorites: combine both sets
       const mergedFavorites = Array.from(new Set([...localFavorites, ...remoteFavorites]))
 
-      // Save merged data
-      await Promise.all([
-        setAllEmojiGroups(mergedGroups),
-        setSettings(mergedSettings),
-        setFavorites(mergedFavorites)
-      ])
+      // Save merged data in a single atomic batch write
+      await saveAllData({
+        groups: mergedGroups,
+        groupIndex: mergedGroups.map((group, order) => ({ id: group.id, order })),
+        settings: mergedSettings,
+        favorites: mergedFavorites
+      })
     } catch (error) {
       console.error('[CloudflareSync] Error merging sync data:', error)
       throw error

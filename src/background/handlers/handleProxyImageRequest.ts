@@ -47,16 +47,36 @@ async function openBackgroundTab(domain: string): Promise<number | null> {
 
       // Wait for the tab to finish loading with timeout
       await new Promise<void>(resolve => {
+        let settled = false
+        let settleTimer: ReturnType<typeof setTimeout> | null = null
+
+        const finish = (delayMs = 0) => {
+          if (settled) return
+          settled = true
+          chromeAPI.tabs.onUpdated.removeListener(listener)
+          clearTimeout(timeout)
+          if (delayMs > 0) {
+            settleTimer = setTimeout(() => {
+              settleTimer = null
+              resolve()
+            }, delayMs)
+          } else {
+            if (settleTimer !== null) {
+              clearTimeout(settleTimer)
+              settleTimer = null
+            }
+            resolve()
+          }
+        }
+
         const timeout = setTimeout(() => {
-          resolve()
+          finish(0)
         }, 15000) // 15 second timeout
 
         const listener = (updatedTabId: number, changeInfo: TabChangeInfo) => {
           if (updatedTabId === tabId && changeInfo.status === 'complete') {
-            chromeAPI.tabs.onUpdated.removeListener(listener)
-            clearTimeout(timeout)
             // Give the content script a moment to initialize
-            setTimeout(resolve, 500)
+            finish(500)
           }
         }
 

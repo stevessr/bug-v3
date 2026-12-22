@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 
 import '../styles/theme.ts'
+import '../styles/options.css'
 
 import router from './router'
 import Options from './Options.vue'

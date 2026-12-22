@@ -232,21 +232,13 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
     return emojis
   })
 
-  // 优化：监听分组变化以重建标签计数
-  // 使用 flush: 'post' 确保在 DOM 更新后执行
-  watch(
-    () => groups.value,
-    () => {
-      // Rebuild tag counts when groups change
-      if (!tagCountStore.tagCacheValid) {
-        tagCountStore.rebuildTagCounts(groups.value)
-      }
-    },
-    { immediate: true, flush: 'post' }
-  )
-
-  // 使用 tagCountStore 的 allTags
-  const allTags = computed(() => tagCountStore.allTags)
+  // 懒计算标签计数：仅在首次访问 allTags 时重建，避免 Popup/Sidebar 启动时全量扫描
+  const allTags = computed(() => {
+    if (!tagCountStore.tagCacheValid) {
+      tagCountStore.rebuildTagCounts(groups.value)
+    }
+    return tagCountStore.allTags
+  })
 
   const sortedGroups = computed(() => {
     const allGroups = [...groups.value]
@@ -746,19 +738,27 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
   const updateEmojiNames = (nameUpdates: Record<string, string>) => {
     beginBatch()
     try {
-      for (const group of groups.value) {
+      let updatedAny = false
+      const nextGroups = groups.value.map(group => {
         const emojis = group.emojis || []
         let groupModified = false
-        for (const emoji of emojis) {
-          if (emoji && nameUpdates[emoji.id]) {
-            emoji.name = nameUpdates[emoji.id]
+        const nextEmojis = emojis.map(emoji => {
+          if (emoji && nameUpdates[emoji.id] && emoji.name !== nameUpdates[emoji.id]) {
             groupModified = true
+            return { ...emoji, name: nameUpdates[emoji.id] }
           }
-        }
-        // Mark the group as dirty if any emoji was modified
+          return emoji
+        })
         if (groupModified) {
+          updatedAny = true
           markGroupDirty(group.id)
+          return { ...group, emojis: nextEmojis }
         }
+        return group
+      })
+      if (updatedAny) {
+        groups.value = nextGroups
+        searchIndexStore.invalidateSearchIndex()
       }
       log.info('updateEmojiNames', { count: Object.keys(nameUpdates).length })
     } finally {
@@ -796,6 +796,10 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
 
       // Mark the group as dirty for incremental save
       markGroupDirty(groupId)
+      searchIndexStore.removeEmojiFromIndex(emoji)
+      if (emoji.tags && emoji.tags.length > 0) {
+        tagCountStore.decrementTagCounts(emoji.tags)
+      }
       // Also mark favorites as dirty if the emoji was a favorite
       if (favorites.value.has(emoji.id)) {
         markFavoritesDirty()
@@ -854,6 +858,16 @@ export const useEmojiStore = defineStore('emojiExtension', () => {
       newGroup,
       ...groups.value.slice(groupIndex + 1)
     ]
+
+    searchIndexStore.updateEmojiInIndex(currentEmoji, newEmoji)
+    if (updatedEmoji.tags !== undefined) {
+      if (currentEmoji.tags && currentEmoji.tags.length > 0) {
+        tagCountStore.decrementTagCounts(currentEmoji.tags)
+      }
+      if (newEmoji.tags && newEmoji.tags.length > 0) {
+        tagCountStore.incrementTagCounts(newEmoji.tags)
+      }
+    }
 
     log.info('updateEmojiInGroup', { groupId, index, id: currentEmoji.id })
     // Mark the group as dirty for incremental save

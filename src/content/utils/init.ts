@@ -250,8 +250,10 @@ export async function initializeEmojiFeature(
   // 初始化一键添加表情功能
   initOneClickAdd()
 
-  // 初始化回复按钮监听器
-  setupReplyButtonListeners()
+  // 初始化回复按钮监听器（子菜单注入模式下无需挂载监听）
+  if (cachedSubmenuInjectorEnabled !== true) {
+    setupReplyButtonListeners()
+  }
 
   let injectionAttempts = 0
   const retryLimit = Math.max(1, Math.min(Math.floor(maxInjectionAttempts), 40))
@@ -358,17 +360,20 @@ export async function initializeEmojiFeature(
   // periodic fallback check - 合并工具栏与浮动按钮兜底巡检，减少定时器唤醒频率
   if (toolbarCheckIntervalId) {
     window.clearInterval(toolbarCheckIntervalId)
+    toolbarCheckIntervalId = null
   }
-  toolbarCheckIntervalId = window.setInterval(() => {
-    if (cachedSubmenuInjectorEnabled === true || document.hidden) return
-    checkAndReinjectButtons()
-    checkAndShowFloatingButton()
-  }, 30000)
+  if (cachedSubmenuInjectorEnabled !== true) {
+    toolbarCheckIntervalId = window.setInterval(() => {
+      if (cachedSubmenuInjectorEnabled === true || document.hidden) return
+      checkAndReinjectButtons()
+      checkAndShowFloatingButton()
+    }, 30000)
 
-  visibilityChangeHandler = () => {
-    if (document.hidden || cachedSubmenuInjectorEnabled === true) return
-    checkAndReinjectButtons()
-    checkAndShowFloatingButton()
+    visibilityChangeHandler = () => {
+      if (document.hidden || cachedSubmenuInjectorEnabled === true) return
+      checkAndReinjectButtons()
+      checkAndShowFloatingButton()
+    }
+    document.addEventListener('visibilitychange', visibilityChangeHandler)
   }
-  document.addEventListener('visibilitychange', visibilityChangeHandler)
 }

@@ -182,8 +182,16 @@ export function initSlashEmojiPicker(): () => void {
     mirror.remove()
     return new DOMRect(rect.left, rect.top, 1, rect.height || parseFloat(computed.lineHeight) || 16)
   }
-  const position = () => {
+  let lastPositionedEditor: Editor | null = null
+  let lastPositionTime = 0
+  const position = (force = false) => {
     if (!box || !editor) return
+    const now = Date.now()
+    if (!force && lastPositionedEditor === editor && now - lastPositionTime < 800) {
+      return
+    }
+    lastPositionedEditor = editor
+    lastPositionTime = now
     const anchor = caretRect(editor) || editor.getBoundingClientRect()
     const boxRect = box.getBoundingClientRect()
     const { width, height } = boxRect
@@ -321,10 +329,16 @@ export function initSlashEmojiPicker(): () => void {
       /* Some test/page contexts do not provide extension messaging. */
     }
   }
-  const matchesEmoji = (emoji: Emoji, query: string) =>
-    [emoji.name, ...(emoji.tags || [])].some(value =>
-      value.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())
-    )
+  const matchesEmoji = (emoji: Emoji, normalizedQuery: string) => {
+    if (!normalizedQuery) return true
+    if (emoji.name.toLocaleLowerCase().includes(normalizedQuery)) return true
+    if (emoji.tags) {
+      for (const tag of emoji.tags) {
+        if (tag.toLocaleLowerCase().includes(normalizedQuery)) return true
+      }
+    }
+    return false
+  }
   const openGroup = (group: EmojiGroup, query: string) => {
     selectedGroup = group
     groupEnd = start + 1
@@ -335,21 +349,24 @@ export function initSlashEmojiPicker(): () => void {
   }
   const createEmojiImage = (emoji: Emoji, eager: boolean) => {
     const image = document.createElement('img')
-    const size = isMotionHeavyEmoji(emoji) ? 64 : 48
+    const motionHeavy = isMotionHeavyEmoji(emoji)
+    const size = motionHeavy ? 64 : 48
     image.alt = emoji.name
-    image.onload = () => {
-      // Freeze the first decoded frame in the grid; the selected preview stays animated.
-      const canvas = document.createElement('canvas')
-      canvas.width = image.naturalWidth > 0 ? Math.min(image.naturalWidth, 128) : size
-      canvas.height = Math.max(
-        1,
-        Math.round((canvas.width * image.naturalHeight) / Math.max(1, image.naturalWidth))
-      )
-      canvas.style.width = `${size}px`
-      canvas.style.height = `${size}px`
-      canvas.getContext('2d')?.drawImage(image, 0, 0, canvas.width, canvas.height)
-      if (image.parentNode) image.replaceWith(canvas)
-      image.removeAttribute('src')
+    if (motionHeavy) {
+      image.onload = () => {
+        // Freeze the first decoded frame for motion-heavy emojis; static formats stay <img>.
+        const canvas = document.createElement('canvas')
+        canvas.width = image.naturalWidth > 0 ? Math.min(image.naturalWidth, 128) : size
+        canvas.height = Math.max(
+          1,
+          Math.round((canvas.width * image.naturalHeight) / Math.max(1, image.naturalWidth))
+        )
+        canvas.style.width = `${size}px`
+        canvas.style.height = `${size}px`
+        canvas.getContext('2d')?.drawImage(image, 0, 0, canvas.width, canvas.height)
+        if (image.parentNode) image.replaceWith(canvas)
+        image.removeAttribute('src')
+      }
     }
     preparePickerImage(image, getEmojiPickerImageUrl(emoji), {
       eager,
@@ -389,7 +406,7 @@ export function initSlashEmojiPicker(): () => void {
       if (selectedGroup) return true
       return (
         group.name.toLocaleLowerCase().includes(normalizedQuery) ||
-        group.emojis.some(emoji => matchesEmoji(emoji, query))
+        group.emojis.some(emoji => matchesEmoji(emoji, normalizedQuery))
       )
     })
     if (selectedGroup && !groupItems.some(group => group.id === selectedGroup?.id)) {
@@ -401,13 +418,11 @@ export function initSlashEmojiPicker(): () => void {
     const normalizedGroupName = selectedGroup?.name.toLocaleLowerCase() || ''
     const emojiQuery =
       selectedGroup && normalizedQuery.startsWith(`${normalizedGroupName} `)
-        ? query.trim().slice(selectedGroup.name.length).trim()
+        ? normalizedQuery.slice(normalizedGroupName.length).trim()
         : selectedGroup && normalizedQuery === normalizedGroupName
           ? ''
-          : selectedGroup &&
-              normalizedQuery &&
-              !selectedGroup.name.toLocaleLowerCase().includes(normalizedQuery)
-            ? query
+          : selectedGroup && normalizedQuery && !normalizedGroupName.includes(normalizedQuery)
+            ? normalizedQuery
             : ''
     emojiItems = selectedGroup
       ? selectedGroup.emojis.filter(emoji => !emojiQuery || matchesEmoji(emoji, emojiQuery))

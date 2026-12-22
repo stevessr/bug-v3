@@ -1,13 +1,5 @@
 import { getChromeAPI } from '../utils/main'
 
-import {
-  readAgentConsole,
-  readAgentNetwork,
-  startAgentDebugSession,
-  stopAgentDebugSession
-} from './agentDebugger'
-import { handleDiscourseTool } from './discourseTools'
-
 import { DEFAULT_MCP_BRIDGE_SETTINGS, type McpBridgeSettings } from '@/agent/types'
 
 const MCP_BRIDGE_SETTINGS_KEY = 'mcp-bridge-settings-v1'
@@ -1135,6 +1127,7 @@ async function handleToolCall(chromeAPI: typeof chrome, message: McpToolCallMess
     case 'chrome.debug_start': {
       const tabId = await getTabId(chromeAPI, args.tabId)
       if (!tabId) throw new Error('未找到活动标签页')
+      const { startAgentDebugSession } = await import('./agentDebugger')
       return startAgentDebugSession(
         tabId,
         {
@@ -1149,18 +1142,21 @@ async function handleToolCall(chromeAPI: typeof chrome, message: McpToolCallMess
     case 'chrome.console_logs': {
       const tabId = await getTabId(chromeAPI, args.tabId)
       if (!tabId) throw new Error('未找到活动标签页')
+      const { readAgentConsole } = await import('./agentDebugger')
       return readAgentConsole(tabId, { clear: args.clear, limit: args.limit })
     }
 
     case 'chrome.network_log': {
       const tabId = await getTabId(chromeAPI, args.tabId)
       if (!tabId) throw new Error('未找到活动标签页')
+      const { readAgentNetwork } = await import('./agentDebugger')
       return readAgentNetwork(tabId, { clear: args.clear, limit: args.limit })
     }
 
     case 'chrome.debug_stop': {
       const tabId = await getTabId(chromeAPI, args.tabId)
       if (!tabId) throw new Error('未找到活动标签页')
+      const { stopAgentDebugSession } = await import('./agentDebugger')
       return stopAgentDebugSession(tabId, chromeAPI)
     }
 
@@ -1198,6 +1194,7 @@ async function handleToolCall(chromeAPI: typeof chrome, message: McpToolCallMess
 
     default:
       if (message.tool.startsWith('discourse.')) {
+        const { handleDiscourseTool } = await import('./discourseTools')
         return handleDiscourseTool(message.tool, args)
       }
       throw new Error(`未知工具：${message.tool}`)

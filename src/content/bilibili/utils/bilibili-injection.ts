@@ -139,10 +139,6 @@ function addButtonToPicture(pictureEl: Element) {
     const name = extractNameFromUrl(url)
 
     const parent = pictureEl as HTMLElement
-    // ensure parent is positioned relative so absolute button positions correctly
-    const computed = window.getComputedStyle(parent)
-    if (computed.position === 'static' || !computed.position) parent.style.position = 'relative'
-
     const btn = createFloatingButton({ name, url })
     parent.appendChild(btn)
   } catch (e) {
@@ -166,6 +162,19 @@ export function scanAndInject() {
   selectors.forEach(sel => {
     DQSA(sel).forEach(el => set.add(el))
   })
+
+  // Batch style reads before writes to avoid layout thrashing
+  const needsRelative: HTMLElement[] = []
+  set.forEach(el => {
+    const parent = el as HTMLElement
+    const computed = window.getComputedStyle(parent)
+    if (computed.position === 'static' || !computed.position) {
+      needsRelative.push(parent)
+    }
+  })
+  for (const parent of needsRelative) {
+    parent.style.position = 'relative'
+  }
 
   set.forEach(el => addButtonToPicture(el))
 
@@ -192,96 +201,52 @@ export function observeMutations() {
   // 重置 PhotoSwipe 状态
   resetPhotoSwipeState()
 
-  // General mutation observer with strict filtering
+  // 按需挂载 PhotoSwipe 专用观察器，避免无容器时的永久轮询
+  const ensurePhotoSwipeObserver = () => {
+    if (pswpObserverInstance) return
+    pswpObserverInstance = observePhotoSwipeContainer(addButtonToPhotoSwipeDebounced)
+  }
+
+  // General mutation observer with strict childList filtering (no body-wide class/attribute churn)
   const observer = new MutationObserver(mutations => {
     let needsScan = false
     let needsPswpCheck = false
 
     for (const m of mutations) {
+      if (m.type !== 'childList') continue
+
       // 避免处理我们自己添加的按钮导致的变化
-      if (m.type === 'childList') {
-        const hasButtonChanges = Array.from(m.addedNodes).some(node => {
-          if (node.nodeType === 1) {
-            const element = node as Element
-            return (
-              element.classList &&
-              (element.classList.contains('bili-emoji-add-btn') ||
-                element.classList.contains('add-emoji') ||
-                element.classList.contains('bili-emoji-batch-parse'))
-            )
-          }
-          return false
-        })
-
-        if (hasButtonChanges) continue // 忽略按钮添加导致的变化
-
-        // Only trigger if added nodes contain an <img> or a container that has one
-        const hasImg = Array.from(m.addedNodes).some(node => {
-          if (node.nodeType !== 1) return false
-          const el = node as Element
-          if (el.tagName === 'IMG') return true
-          try {
-            return !!el.querySelector && !!el.querySelector('img')
-          } catch {
-            return false
-          }
-        })
-
-        if (hasImg) {
-          needsScan = true
-          // If any added node is a pswp container, schedule PhotoSwipe check
-          // 支持两种容器：.pswp__scroll-wrap 和 #pswp__items (opus 页面)
+      let hasButtonChanges = false
+      for (const node of m.addedNodes) {
+        if (node.nodeType === 1) {
+          const element = node as Element
           if (
-            Array.from(m.addedNodes).some(node => {
-              if (node.nodeType === 1) {
-                const element = node as Element
-                // 检查标准容器
-                if (element.classList && element.classList.contains('pswp__scroll-wrap')) {
-                  return true
-                }
-                // 检查 opus 页面容器
-                if (element.id === 'pswp__items') {
-                  return true
-                }
-                // 检查是否包含 pswp__img
-                if (element.querySelector && element.querySelector('.pswp__img')) {
-                  return true
-                }
-              }
-              return false
-            })
+            element.classList &&
+            (element.classList.contains('bili-emoji-add-btn') ||
+              element.classList.contains('add-emoji') ||
+              element.classList.contains('bili-emoji-batch-parse'))
           ) {
-            needsPswpCheck = true
+            hasButtonChanges = true
+            break
           }
         }
-      } else if (m.type === 'attributes') {
-        // Keep PhotoSwipe attribute handling
-        const target = m.target as Element
+      }
+      if (hasButtonChanges) continue
+
+      for (const node of m.addedNodes) {
+        if (node.nodeType !== 1) continue
+        const el = node as Element
         if (
-          target.classList &&
-          target.classList.contains('pswp__item') &&
-          m.attributeName === 'aria-hidden'
+          el.classList?.contains('pswp__scroll-wrap') ||
+          el.id === 'pswp__items' ||
+          (el.querySelector && el.querySelector('.pswp__img, .pswp__scroll-wrap, #pswp__items'))
         ) {
           needsPswpCheck = true
+          needsScan = true
+          break
         }
-
-        // 检测 pswp__img 的 src 变化（opus 页面图片切换）
-        if (
-          target.classList &&
-          target.classList.contains('pswp__img') &&
-          m.attributeName === 'src'
-        ) {
-          needsPswpCheck = true
-        }
-
-        // If attributes changed on an element that is or contains an <img>, trigger scan
-        try {
-          const tgt = m.target as Element
-          if (tgt.tagName === 'IMG' || (tgt.querySelector && tgt.querySelector('img'))) {
-            needsScan = true
-          }
-        } catch {
-          /* ignore */
+        if (el.tagName === 'IMG' || (el.querySelector && el.querySelector('img'))) {
+          needsScan = true
         }
       }
     }
@@ -297,34 +262,18 @@ export function observeMutations() {
       }, 300)
     }
 
-    // Immediate PhotoSwipe handling
+    // Immediate PhotoSwipe handling + attach targeted observer once container exists
     if (needsPswpCheck) {
+      ensurePhotoSwipeObserver()
       addButtonToPhotoSwipeDebounced()
     }
   })
 
   observer.observe(document.body, {
     childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ['aria-hidden', 'class']
+    subtree: true
   })
 
-  // 设置 PhotoSwipe 专用观察器，但避免重复设置
-  const setupPhotoSwipeObserver = () => {
-    if (pswpObserverInstance) {
-      pswpObserverInstance.disconnect()
-      pswpObserverInstance = null
-    }
-
-    pswpObserverInstance = observePhotoSwipeContainer(addButtonToPhotoSwipeDebounced)
-
-    if (!pswpObserverInstance) {
-      // 如果 PhotoSwipe 容器还不存在，稍后再试
-      setTimeout(setupPhotoSwipeObserver, 2000)
-    }
-  }
-
-  // 延迟设置 PhotoSwipe 观察器
-  setTimeout(setupPhotoSwipeObserver, 1000)
+  // 如果当前页面已存在 PhotoSwipe 容器，直接挂载专用观察器
+  ensurePhotoSwipeObserver()
 }

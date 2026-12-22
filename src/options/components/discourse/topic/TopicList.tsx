@@ -12,7 +12,11 @@ import TagPill from '../layout/TagPill'
 import EmojiTitle from '../layout/EmojiTitle'
 import TopicCategoryBadge from '../layout/TopicCategoryBadge'
 import { normalizeCategoriesFromResponse } from '../routes/categories'
-import { getTopicAuthorUsername, shouldFilterBlockedContent } from '../blocked'
+import {
+  createBlockedUsernameSet,
+  getTopicAuthorUsername,
+  shouldFilterBlockedContent
+} from '../blocked'
 import {
   ensurePreloadedCategoriesLoaded,
   getAllPreloadedCategories
@@ -210,9 +214,18 @@ export default defineComponent({
       )
     }
 
+    const userIndex = computed(() => {
+      const map = new Map<number, DiscourseUser>()
+      for (const user of props.users || []) map.set(user.id, user)
+      return map
+    })
+
+    const blockedUsernameSet = computed(() => createBlockedUsernameSet(props.blockedUsernames))
+
     const getUserById = (userId: number, users?: DiscourseUser[]) => {
       if (!users) return null
-      return users.find(u => u.id === userId)
+      if (users === props.users) return userIndex.value.get(userId) || null
+      return users.find(u => u.id === userId) || null
     }
 
     const getPosters = (topic: DiscourseTopic | SuggestedTopic, users?: DiscourseUser[]) => {
@@ -256,19 +269,16 @@ export default defineComponent({
     }
 
     // 屏蔽：隐藏被忽略用户（作者）发起的话题（作者自己的主页上除外）。
-    const visibleTopics = computed(() =>
-      props.topics.filter(topic => {
+    const visibleTopics = computed(() => {
+      const blocked = blockedUsernameSet.value
+      return props.topics.filter(topic => {
         const authorUsername = getTopicAuthorUsername(
           topic,
           userId => getUserById(userId, props.users)?.username
         )
-        return !shouldFilterBlockedContent(
-          props.blockedUsernames,
-          authorUsername,
-          props.exemptUsername
-        )
+        return !shouldFilterBlockedContent(blocked, authorUsername, props.exemptUsername)
       })
-    )
+    })
 
     return () => (
       <div class="topic-list">

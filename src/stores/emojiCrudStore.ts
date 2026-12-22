@@ -236,12 +236,16 @@ export function useEmojiCrudStore(options: EmojiCrudStoreOptions) {
 
         // 1. Rewrite group icon if it matches
         let newGroupIcon = group.icon
-        if (group.icon && regex.test(group.icon)) {
-          const rewrittenIcon = group.icon.replace(regex, replacement)
-          if (rewrittenIcon !== group.icon) {
-            newGroupIcon = rewrittenIcon
-            groupModified = true
-            updatedFieldCount++
+        if (group.icon) {
+          regex.lastIndex = 0
+          if (regex.test(group.icon)) {
+            regex.lastIndex = 0
+            const rewrittenIcon = group.icon.replace(regex, replacement)
+            if (rewrittenIcon !== group.icon) {
+              newGroupIcon = rewrittenIcon
+              groupModified = true
+              updatedFieldCount++
+            }
           }
         }
 
@@ -746,8 +750,9 @@ export function useEmojiCrudStore(options: EmojiCrudStoreOptions) {
       if (groupUpdates.size > 0) {
         groups.value = groups.value.map(g => groupUpdates.get(g.id) || g)
         if (totalRemoved > 0) {
-          // Invalidate tag cache since we removed emojis
+          // Invalidate tag cache and search index since we removed emojis
           saveControl.invalidateTagCache?.()
+          saveControl.invalidateSearchIndex?.()
         }
         saveControl.maybeSave()
       }

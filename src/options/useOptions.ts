@@ -1,18 +1,10 @@
-import { ref, computed, onMounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 
 import { useEmojiStore } from '../stores/emojiStore'
 import type { EmojiGroup, Emoji } from '../types/type'
 import { isImageUrl } from '../utils/isImageUrl'
 import { buildMarkdownImage, normalizeUploadPackageFormat } from '../utils/emojiMarkdown'
 
-import {
-  importConfigurationToStore,
-  importEmojisToStore,
-  exportConfigurationFile,
-  exportGroupFile,
-  exportGroupZip as exportGroupZipUtil
-} from './utils'
-import OptionsStreamingIntegration from './utils/optionsStreamingIntegration'
 // Import composables
 import {
   useEmojiDraggable,
@@ -24,8 +16,17 @@ import {
 export default function useOptions() {
   const emojiStore = useEmojiStore()
 
-  // 流式处理集成
-  const streamingIntegration = new OptionsStreamingIntegration()
+  // 流式处理集成（按需动态加载，避免把 export/import/upload 打包进 options 首屏）
+  let streamingIntegrationInstance: import('./utils/optionsStreamingIntegration').default | null =
+    null
+  const getStreamingIntegration = async () => {
+    if (!streamingIntegrationInstance) {
+      const { default: OptionsStreamingIntegration } =
+        await import('./utils/optionsStreamingIntegration')
+      streamingIntegrationInstance = new OptionsStreamingIntegration()
+    }
+    return streamingIntegrationInstance
+  }
 
   // --- Toast/Feedback State ---
   const showSuccessToast = ref(false)
@@ -33,19 +34,27 @@ export default function useOptions() {
   const successMessage = ref('')
   const errorMessage = ref('')
 
+  const toastTimers = new Set<ReturnType<typeof setTimeout>>()
+  let successToastTimer: ReturnType<typeof setTimeout> | null = null
+  let errorToastTimer: ReturnType<typeof setTimeout> | null = null
+
   const showSuccess = (message: string) => {
     successMessage.value = message
     showSuccessToast.value = true
-    setTimeout(() => {
+    if (successToastTimer) clearTimeout(successToastTimer)
+    successToastTimer = setTimeout(() => {
       showSuccessToast.value = false
+      successToastTimer = null
     }, 3000)
   }
 
   const showError = (message: string) => {
     errorMessage.value = message
     showErrorToast.value = true
-    setTimeout(() => {
+    if (errorToastTimer) clearTimeout(errorToastTimer)
+    errorToastTimer = setTimeout(() => {
       showErrorToast.value = false
+      errorToastTimer = null
     }, 3000)
   }
 
@@ -113,6 +122,7 @@ export default function useOptions() {
       return
     }
     try {
+      const { importConfigurationToStore } = await import('./utils')
       await importConfigurationToStore(config)
       showSuccess('配置导入成功')
     } catch {
@@ -127,6 +137,7 @@ export default function useOptions() {
       return
     }
     try {
+      const { importEmojisToStore } = await import('./utils')
       const p = payload as any
       if (typeof p === 'object' && p !== null && 'items' in p && Array.isArray(p.items)) {
         await importEmojisToStore(p.items, p.targetGroupId)
@@ -516,8 +527,12 @@ export default function useOptions() {
 
   const exportGroup = (group: EmojiGroup) => {
     if (!group) return
-    exportGroupFile(group)
-    showSuccess(`已导出分组 "${group.name}" (${(group.emojis || []).length} 个表情)`)
+    void import('./utils')
+      .then(({ exportGroupFile }) => {
+        exportGroupFile(group)
+        showSuccess(`已导出分组 "${group.name}" (${(group.emojis || []).length} 个表情)`)
+      })
+      .catch(() => showError('导出失败'))
   }
 
   // Export progress and modal state are now managed by exportProgress composable
@@ -525,6 +540,7 @@ export default function useOptions() {
   const exportGroupZip = async (group: EmojiGroup) => {
     if (!group) return
     try {
+      const { exportGroupZip: exportGroupZipUtil } = await import('./utils')
       const signal = exportProgress.initExportProgress(group.id)
 
       await exportGroupZipUtil(
@@ -607,6 +623,7 @@ export default function useOptions() {
       // 用于防抖的进度更新
       const lastUpdate = { value: 0 }
 
+      const streamingIntegration = await getStreamingIntegration()
       await streamingIntegration.batchUpdateEmojiSizes(
         group,
         progress => {
@@ -660,6 +677,7 @@ export default function useOptions() {
       // 使用 exportProgress composable 初始化
       const signal = exportProgress.initExportProgress(group.id)
 
+      const streamingIntegration = await getStreamingIntegration()
       await streamingIntegration.exportGroupStreaming(
         group,
         progress => {
@@ -694,7 +712,7 @@ export default function useOptions() {
         console.error('Streaming export failed:', error)
         showError('导出失败，已导出 JSON 作为回退')
         // 回退到 JSON 导出
-        exportGroupFile(group)
+        void import('./utils').then(({ exportGroupFile }) => exportGroupFile(group)).catch(() => {})
       }
       exportProgress.resetExportState()
     }
@@ -712,8 +730,12 @@ export default function useOptions() {
   }
 
   const exportConfiguration = () => {
-    exportConfigurationFile(emojiStore)
-    showSuccess('配置导出成功')
+    void import('./utils')
+      .then(({ exportConfigurationFile }) => {
+        exportConfigurationFile(emojiStore)
+        showSuccess('配置导出成功')
+      })
+      .catch(() => showError('配置导出失败'))
   }
 
   const resetSettings = () => {
@@ -767,6 +789,16 @@ export default function useOptions() {
 
   // showSuccess and showError are already defined above
 
+  let webdriverPingInterval: ReturnType<typeof setInterval> | null = null
+
+  onUnmounted(() => {
+    if (successToastTimer) clearTimeout(successToastTimer)
+    if (errorToastTimer) clearTimeout(errorToastTimer)
+    if (webdriverPingInterval) clearInterval(webdriverPingInterval)
+    for (const timer of toastTimers) clearTimeout(timer)
+    toastTimers.clear()
+  })
+
   onMounted(async () => {
     // CRITICAL: Disable read-only mode for options page
     // Options page needs full write access, unlike popup/sidebar which are read-only
@@ -778,29 +810,27 @@ export default function useOptions() {
       selectedGroupForAdd.value = emojiStore.groups[0].id
     }
 
-    // Test-friendly: repeatedly ping storage for a short window so test harness that attaches
-    // console listeners later can observe storage logs reliably.
-    try {
+    // Test-only storage log helpers: only run under headless webdriver preview
+    // (never in real extension production pages) so startup avoids 11 redundant reads.
+    const isWebdriverPreview =
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.webdriver) &&
+      typeof window !== 'undefined' &&
+      window.location.protocol !== 'chrome-extension:'
+    if (isWebdriverPreview) {
       const pingStart = Date.now()
-      const pingInterval = setInterval(() => {
+      webdriverPingInterval = setInterval(() => {
         try {
           void getAllEmojiGroups()
         } catch (e) {
           void e
         }
-        if (Date.now() - pingStart > 4000) {
-          clearInterval(pingInterval)
+        if (Date.now() - pingStart > 4000 && webdriverPingInterval) {
+          clearInterval(webdriverPingInterval)
+          webdriverPingInterval = null
         }
       }, 500)
-    } catch (e) {
-      void e
-      // ignore in environments without window or storage
-    }
 
-    // Emit a deterministic storage write a little after mount so tests that attach
-    // console listeners after initial load will observe a storage success log.
-    // NOTE: This test helper should NOT clear favorites - just read to trigger logs
-    try {
       const emitInjectedSuccess = () => {
         void getFavorites()
           .then(() => {
@@ -810,25 +840,9 @@ export default function useOptions() {
             void e
           })
       }
-
-      try {
-        emitInjectedSuccess()
-      } catch (e) {
-        void e
-      }
-      try {
-        setTimeout(emitInjectedSuccess, 1000)
-      } catch (e) {
-        void e
-      }
-      try {
-        setTimeout(emitInjectedSuccess, 3500)
-      } catch (e) {
-        void e
-      }
-    } catch (e) {
-      void e
-      // ignore in environments without window or storage
+      emitInjectedSuccess()
+      toastTimers.add(setTimeout(emitInjectedSuccess, 1000))
+      toastTimers.add(setTimeout(emitInjectedSuccess, 3500))
     }
   })
 

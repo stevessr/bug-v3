@@ -279,11 +279,15 @@ export async function createDesktopEmojiPicker(
     if (q === lastSearchQuery) return
     lastSearchQuery = q
 
+    let eagerSearchLoads = 0
     allEmojiImages.forEach(img => {
       const emojiName = emojiNameLower.get(img) || ''
       const visible = q === '' || emojiName.includes(q)
 
-      if (visible && q) loadPickerImage(img)
+      if (visible && q && eagerSearchLoads < PICKER_EAGER_IMAGE_COUNT) {
+        loadPickerImage(img)
+        eagerSearchLoads++
+      }
       img.style.display = visible ? '' : 'none'
     })
 
@@ -389,13 +393,20 @@ export async function createDesktopEmojiPicker(
     const label = el.querySelector('.emoji-desktop-hover-preview-label') as HTMLDivElement
     const originalUrl = getEmojiPickerPreviewUrl(emoji)
     if (img) {
+      img.onload = () => {
+        if (_previewEl) {
+          _previewWidth = _previewEl.offsetWidth || _previewWidth
+          _previewHeight = _previewEl.offsetHeight || _previewHeight
+        }
+      }
       img.src = originalUrl
     }
     if (label) label.textContent = emoji.name || ''
-    movePreviewToEvent(ev)
-    // make sure visible and fully opaque
     el.style.display = ''
     el.style.opacity = '1'
+    _previewWidth = el.offsetWidth || _previewWidth
+    _previewHeight = el.offsetHeight || _previewHeight
+    positionPreviewAt(ev.clientX, ev.clientY)
 
     // clear any existing timers and schedule fade/remove for continuous display
     try {
@@ -430,21 +441,26 @@ export async function createDesktopEmojiPicker(
     }, 7000) as unknown as number
   }
 
-  function movePreviewToEvent(ev: MouseEvent) {
+  let _previewWidth = 0
+  let _previewHeight = 0
+  function positionPreviewAt(clientX: number, clientY: number) {
     if (!_previewEl) return
     const margin = 12
-    const width = _previewEl.offsetWidth
-    const height = _previewEl.offsetHeight
-    let x = ev.clientX + margin
-    let y = ev.clientY + margin
+    const width = _previewWidth || _previewEl.offsetWidth
+    const height = _previewHeight || _previewEl.offsetHeight
+    let x = clientX + margin
+    let y = clientY + margin
     // avoid going off right/bottom edge
     const winW = window.innerWidth
     const winH = window.innerHeight
-    if (x + width + margin > winW) x = Math.max(margin, ev.clientX - width - margin)
-    if (y + height + margin > winH) y = Math.max(margin, ev.clientY - height - margin)
+    if (x + width + margin > winW) x = Math.max(margin, clientX - width - margin)
+    if (y + height + margin > winH) y = Math.max(margin, clientY - height - margin)
     _previewEl.style.left = `${x}px`
     _previewEl.style.top = `${y}px`
   }
+  const movePreviewToEvent = rafThrottle((clientX: number, clientY: number) => {
+    positionPreviewAt(clientX, clientY)
+  })
 
   function removePreview() {
     if (!_previewEl) return
@@ -499,7 +515,7 @@ export async function createDesktopEmojiPicker(
           const target = ev.target as HTMLElement
           if (target.tagName === 'IMG' && target.classList.contains('emoji')) {
             try {
-              movePreviewToEvent(ev as MouseEvent)
+              movePreviewToEvent((ev as MouseEvent).clientX, (ev as MouseEvent).clientY)
             } catch (err) {
               void err
             }

@@ -3,6 +3,8 @@
  * Optimized for perceptual hash calculation and duplicate detection
  */
 
+const SHARED_TEXT_DECODER = new TextDecoder()
+
 export interface CachedImage {
   id: string
   url: string
@@ -428,31 +430,53 @@ export class ImageCacheService {
       return a.lastAccessed - b.lastAccessed
     })
 
-    // Determine which entries to remove
+    // Determine which entries to remove (prefer low accessCount, then fall back to LRU when over cap)
     const toRemove: string[] = []
+    const removedSet = new Set<string>()
     let currentSize = totalSize
     let currentCount = totalCount
 
     for (const entry of entries) {
-      if (
-        entry.accessCount <= 1 &&
-        (currentCount > this.MAX_CACHE_ENTRIES || currentSize > this.MAX_CACHE_SIZE)
-      ) {
+      if (currentCount <= this.MAX_CACHE_ENTRIES && currentSize <= this.MAX_CACHE_SIZE) break
+      if (entry.accessCount <= 1) {
         toRemove.push(entry.id)
+        removedSet.add(entry.id)
         currentSize -= entry.size
         currentCount--
       }
     }
 
-    // Remove from database
-    if (toRemove.length > 0) {
-      const transaction = this.db.transaction([this.STORE_NAME], 'readwrite')
-      const store = transaction.objectStore(this.STORE_NAME)
-
-      for (const id of toRemove) {
-        store.delete(id)
+    if (currentCount > this.MAX_CACHE_ENTRIES || currentSize > this.MAX_CACHE_SIZE) {
+      for (const entry of entries) {
+        if (currentCount <= this.MAX_CACHE_ENTRIES && currentSize <= this.MAX_CACHE_SIZE) break
+        if (removedSet.has(entry.id)) continue
+        toRemove.push(entry.id)
+        removedSet.add(entry.id)
+        currentSize -= entry.size
+        currentCount--
       }
     }
+
+    // Remove from database and update cached stats so future writes don't keep rescanning
+    if (toRemove.length > 0) {
+      await new Promise<void>(resolve => {
+        if (!this.db) {
+          resolve()
+          return
+        }
+        const transaction = this.db.transaction([this.STORE_NAME], 'readwrite')
+        const store = transaction.objectStore(this.STORE_NAME)
+        for (const id of toRemove) {
+          store.delete(id)
+        }
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () => resolve()
+        transaction.onabort = () => resolve()
+      })
+    }
+
+    this.stats.totalSize = Math.max(0, currentSize)
+    this.stats.totalImages = Math.max(0, currentCount)
   }
 
   async clearCache(): Promise<void> {
@@ -1048,18 +1072,19 @@ export class ImageCacheService {
         throw new Error('文件不完整：无法读取 URL')
       }
 
-      const url = new TextDecoder().decode(view.slice(offset, offset + urlLength))
+      const url = SHARED_TEXT_DECODER.decode(view.subarray(offset, offset + urlLength))
 
       offset += urlLength
 
       // 读取哈希
 
+      let hash: string | undefined
       if (hashLength > 0) {
         if (offset + hashLength > endOffset) {
           throw new Error('文件不完整：无法读取哈希')
         }
 
-        // const hash = new TextDecoder().decode(view.slice(offset, offset + hashLength))
+        hash = SHARED_TEXT_DECODER.decode(view.subarray(offset, offset + hashLength))
 
         offset += hashLength
       }
@@ -1070,7 +1095,7 @@ export class ImageCacheService {
         throw new Error('文件不完整：无法读取 MIME 类型')
       }
 
-      const mimeType = new TextDecoder().decode(view.slice(offset, offset + mimeTypeLength))
+      const mimeType = SHARED_TEXT_DECODER.decode(view.subarray(offset, offset + mimeTypeLength))
 
       offset += mimeTypeLength
 
@@ -1089,10 +1114,7 @@ export class ImageCacheService {
 
         url,
 
-        hash:
-          hashLength > 0
-            ? new TextDecoder().decode(view.slice(offset, offset + hashLength))
-            : undefined,
+        hash,
 
         mimeType,
 

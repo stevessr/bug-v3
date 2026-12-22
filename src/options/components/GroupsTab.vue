@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, reactive, onMounted, onUnmounted, inject, type PropType } from 'vue'
+import {
+  computed,
+  defineAsyncComponent,
+  ref,
+  reactive,
+  onMounted,
+  onUnmounted,
+  inject,
+  type PropType
+} from 'vue'
 import { message } from 'ant-design-vue'
 
 import { useEmojiStore } from '../../stores/emojiStore'
@@ -7,17 +16,20 @@ import { normalizeImageUrl } from '../../utils/isImageUrl'
 import { addCacheBustingParam } from '../../utils/imageUrlHelper'
 import { removeCacheEntries } from '../../utils/imageCache'
 import CachedImage from '../../components/CachedImage.vue'
-import ViewGroupDetailModal from '../modals/ViewGroupDetailModal.vue'
-import BatchRenameModal from '../modals/BatchRenameModal.vue'
 
-import GroupsCardView from './GroupsCardView.vue'
 import GroupActionsDropdown from './GroupActionsDropdown.vue'
-import DedupeChooser from './DedupeChooser.vue'
-import DomainManager from './DomainManager.vue'
 import EmojiGrid from './EmojiGrid.vue'
-import BatchActionsBar from './BatchActionsBar.vue'
 
 import { TouchDragHandler } from '@/options/utils/touchDragDrop'
+
+const ViewGroupDetailModal = defineAsyncComponent(
+  () => import('../modals/ViewGroupDetailModal.vue')
+)
+const BatchRenameModal = defineAsyncComponent(() => import('../modals/BatchRenameModal.vue'))
+const GroupsCardView = defineAsyncComponent(() => import('./GroupsCardView.vue'))
+const DedupeChooser = defineAsyncComponent(() => import('./DedupeChooser.vue'))
+const DomainManager = defineAsyncComponent(() => import('./DomainManager.vue'))
+const BatchActionsBar = defineAsyncComponent(() => import('./BatchActionsBar.vue'))
 
 const isBatchRenameModalVisible = ref(false)
 const selectedEmojis = ref(new Set<string>())
@@ -358,14 +370,6 @@ const closeViewDetailModal = () => {
   viewDetailGroup.value = null
 }
 
-// --- Batch update size modal state & handlers ---
-const batchModalVisible = ref(false)
-const batchTargetGroup = ref<any | null>(null)
-
-const currentImagePreview = ref<string | null>(null)
-const batchProgress = ref({ current: 0, total: 0 })
-const batchRunning = ref(false)
-
 const openBatchModal = (group: any) => {
   closeMenu()
   // 直接调用流式处理方法
@@ -375,11 +379,6 @@ const openBatchModal = (group: any) => {
     // 回退到 emit 事件
     emit('batchUpdateSizeStreaming', group)
   }
-}
-
-const closeBatchModal = () => {
-  batchModalVisible.value = false
-  batchTargetGroup.value = null
 }
 
 onMounted(() => {
@@ -660,46 +659,6 @@ const addGroupTouchEvents = (element: HTMLElement | null, group: any) => {
         >
           <DomainManager />
         </div>
-        <!-- Batch update size modal (自动从 URL 解析尺寸并显示当前图片预览) -->
-        <a-modal v-model:open="batchModalVisible" title="批量更新尺寸" :footer="null">
-          <div class="space-y-4">
-            <div class="flex items-center gap-4">
-              <div
-                class="w-24 h-24 bg-gray-100 rounded overflow-hidden flex items-center justify-center"
-              >
-                <CachedImage
-                  v-if="currentImagePreview"
-                  :src="currentImagePreview"
-                  alt="预览"
-                  class="w-full h-full object-contain"
-                />
-                <div v-else class="text-sm text-gray-500">无图片</div>
-              </div>
-              <div>
-                <div class="text-sm text-gray-700 dark:text-white">
-                  正在处理：{{ batchProgress.current }} / {{ batchProgress.total }}
-                </div>
-                <div class="text-xs text-gray-500 dark:text-white mt-1">
-                  自动从图片 URL 解析尺寸并写回
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <a-progress
-                :percent="
-                  batchProgress.total
-                    ? Math.round((batchProgress.current / batchProgress.total) * 100)
-                    : 0
-                "
-              />
-            </div>
-
-            <div class="flex justify-end gap-2">
-              <a-button @click="closeBatchModal" :disabled="batchRunning">关闭</a-button>
-            </div>
-          </div>
-        </a-modal>
       </div>
     </div>
 
@@ -715,6 +674,7 @@ const addGroupTouchEvents = (element: HTMLElement | null, group: any) => {
 
     <!-- Dedupe chooser component -->
     <DedupeChooser
+      v-if="chooseDedupeFor"
       :visible="chooseDedupeFor"
       :previewByNameCount="previewDedupeByNameCount"
       :previewByUrlCount="previewDedupeByUrlCount"
@@ -724,6 +684,7 @@ const addGroupTouchEvents = (element: HTMLElement | null, group: any) => {
 
     <!-- View Detail Modal -->
     <ViewGroupDetailModal
+      v-if="viewDetailModalVisible"
       :show="viewDetailModalVisible"
       :groupName="viewDetailGroup?.name || ''"
       :detail="viewDetailGroup?.detail || ''"
@@ -732,6 +693,7 @@ const addGroupTouchEvents = (element: HTMLElement | null, group: any) => {
 
     <!-- Batch Rename Modal -->
     <BatchRenameModal
+      v-if="isBatchRenameModalVisible"
       :visible="isBatchRenameModalVisible"
       :selected-emojis="selectedEmojiObjects"
       @close="isBatchRenameModalVisible = false"

@@ -331,53 +331,56 @@ async function resizeImage(
 
     // Create bitmap from blob
     const bitmap = await createImageBitmap(blob)
-
-    // Calculate new dimensions
-    let { width, height } = bitmap
-    if (width > maxDimension || height > maxDimension) {
-      const ratio = width / height
-      if (width > height) {
-        width = maxDimension
-        height = Math.round(maxDimension / ratio)
-      } else {
-        height = maxDimension
-        width = Math.round(maxDimension * ratio)
-      }
-    }
-
-    // Use OffscreenCanvas if available (works in workers)
-    if (typeof OffscreenCanvas !== 'undefined') {
-      const canvas = new OffscreenCanvas(width, height)
-      const ctx = canvas.getContext('2d')
-      if (!ctx) throw new Error('Failed to get canvas context')
-
-      ctx.drawImage(bitmap, 0, 0, width, height)
-      const resizedBlob = await canvas.convertToBlob({
-        type: 'image/jpeg',
-        quality
-      })
-
-      // Convert blob to base64
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onloadend = () => {
-          const base64 = reader.result as string
-          resolve(base64.split(',')[1])
+    try {
+      // Calculate new dimensions
+      let { width, height } = bitmap
+      if (width > maxDimension || height > maxDimension) {
+        const ratio = width / height
+        if (width > height) {
+          width = maxDimension
+          height = Math.round(maxDimension / ratio)
+        } else {
+          height = maxDimension
+          width = Math.round(maxDimension * ratio)
         }
-        reader.onerror = reject
-        reader.readAsDataURL(resizedBlob)
-      })
-    } else {
-      // Fallback to DOM Canvas element
-      const canvas = document.createElement('canvas')
-      canvas.width = width
-      canvas.height = height
-      const ctx = canvas.getContext('2d')
-      if (!ctx) throw new Error('Failed to get canvas context')
+      }
 
-      ctx.drawImage(bitmap, 0, 0, width, height)
-      const dataUrl = canvas.toDataURL('image/jpeg', quality)
-      return dataUrl.split(',')[1]
+      // Use OffscreenCanvas if available (works in workers)
+      if (typeof OffscreenCanvas !== 'undefined') {
+        const canvas = new OffscreenCanvas(width, height)
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('Failed to get canvas context')
+
+        ctx.drawImage(bitmap, 0, 0, width, height)
+        const resizedBlob = await canvas.convertToBlob({
+          type: 'image/jpeg',
+          quality
+        })
+
+        // Convert blob to base64
+        return await new Promise((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onloadend = () => {
+            const base64 = reader.result as string
+            resolve(base64.split(',')[1])
+          }
+          reader.onerror = reject
+          reader.readAsDataURL(resizedBlob)
+        })
+      } else {
+        // Fallback to DOM Canvas element
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('Failed to get canvas context')
+
+        ctx.drawImage(bitmap, 0, 0, width, height)
+        const dataUrl = canvas.toDataURL('image/jpeg', quality)
+        return dataUrl.split(',')[1]
+      }
+    } finally {
+      bitmap.close()
     }
   } catch (error) {
     console.warn('Image resizing failed, falling back to original:', error)
@@ -589,33 +592,29 @@ export async function generateBatchNames(
     chunks.push(emojis.slice(i, i + chunkSize))
   }
 
-  // Process chunks with concurrency control
-  const processingQueue: Promise<void>[] = []
-  let activeRequests = 0
+  // Process chunks with bounded concurrency using a Set of in-flight promises
+  const maxConcurrency = Math.max(1, Math.floor(concurrency))
+  const activePromises = new Set<Promise<void>>()
 
   for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
-    // Wait if we've reached the concurrency limit
-    while (activeRequests >= concurrency) {
-      await Promise.race(processingQueue)
+    while (activePromises.size >= maxConcurrency) {
+      await Promise.race(activePromises)
     }
 
     const chunk = chunks[chunkIndex]
-    activeRequests++
-
-    const chunkPromise = (async () => {
-      try {
-        const chunkResults = await processGeminiChunk(chunk, prompt, language, apiKey, model)
+    const chunkPromise: Promise<void> = processGeminiChunk(chunk, prompt, language, apiKey, model)
+      .then(chunkResults => {
         Object.assign(results, chunkResults)
-      } finally {
-        activeRequests--
-      }
-    })()
+      })
+      .finally(() => {
+        activePromises.delete(chunkPromise)
+      })
 
-    processingQueue.push(chunkPromise)
+    activePromises.add(chunkPromise)
   }
 
   // Wait for all chunks to complete
-  await Promise.all(processingQueue)
+  await Promise.all(activePromises)
 
   return results
 }
@@ -721,7 +720,7 @@ async function generateBatchNamesWithOpenAI(
   emojis: { id: string; url: string; name: string }[],
   prompt: string,
   config: GeminiConfig,
-  _concurrency: number = 5
+  concurrency: number = 5
 ): Promise<Record<string, string>> {
   if (!config.customOpenAIEndpoint || !config.customOpenAIKey) {
     throw new Error('Custom OpenAI endpoint and API key are required')
@@ -732,9 +731,10 @@ async function generateBatchNamesWithOpenAI(
   const language = config.language || 'Chinese'
 
   const results: Record<string, string> = {}
+  const maxConcurrency = Math.max(1, Math.floor(concurrency))
+  const activePromises = new Set<Promise<void>>()
 
-  // Process each emoji serially
-  for (const emoji of emojis) {
+  const processOne = async (emoji: { id: string; url: string; name: string }) => {
     try {
       // Resize image to save bandwidth and token usage
       const base64 = await resizeImage(emoji.url)
@@ -782,6 +782,18 @@ Generate a new name for this emoji in ${language}. Return only the name, nothing
       results[emoji.id] = emoji.name
     }
   }
+
+  for (const emoji of emojis) {
+    while (activePromises.size >= maxConcurrency) {
+      await Promise.race(activePromises)
+    }
+    const task = processOne(emoji).finally(() => {
+      activePromises.delete(task)
+    })
+    activePromises.add(task)
+  }
+
+  await Promise.all(activePromises)
 
   return results
 }

@@ -22,6 +22,10 @@ import {
   handleProxyFetchRequest,
   handleProxyImageRequest
 } from '../handlers/main.ts'
+import {
+  loadMcpBridge,
+  setupMcpBridge as bootstrapMcpBridge
+} from '../handlers/mcpBridgeBootstrap.ts'
 
 import { getChromeAPI } from './main.ts'
 
@@ -46,10 +50,6 @@ function runLazyHandler<T>(
     })
 }
 
-function loadMcpBridge() {
-  return import('../handlers/mcpBridge.ts')
-}
-
 function respondWithMcpBridge<T>(
   operation: (bridge: Awaited<ReturnType<typeof loadMcpBridge>>) => Promise<T> | T,
   sendResponse: (resp: MessageResponse) => void,
@@ -67,8 +67,7 @@ function respondWithMcpBridge<T>(
 }
 
 export async function setupMcpBridge() {
-  const mod = await loadMcpBridge()
-  return mod.setupMcpBridge()
+  return bootstrapMcpBridge()
 }
 
 export function setupMessageListener() {
@@ -80,7 +79,9 @@ export function setupMessageListener() {
         sender: chrome.runtime.MessageSender,
         sendResponse: (resp: MessageResponse) => void
       ) => {
-        console.log('Background received message:', message)
+        if (__ENABLE_LOGGING__) {
+          console.log('Background received message:', message?.type)
+        }
 
         const typedMsg = message as TypedMessage
 

@@ -345,7 +345,7 @@ export default defineConfig(({ mode }) => {
       new URL('./src/background/handlers/mcpBridge.disabled.ts', import.meta.url)
     )
     resolveAliases.push({
-      find: '../handlers/mcpBridge.ts',
+      find: /^(?:\.\.\/handlers|\.\/)mcpBridge(?:\.ts)?$/,
       replacement: disabledMcpBridge
     })
   }

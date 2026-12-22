@@ -126,11 +126,32 @@ export const initUserSummarySummonButton = () => {
 
   schedule()
 
-  const observer = new MutationObserver(() => {
-    if (window.location.href !== lastUrl) {
-      lastUrl = window.location.href
+  const hasRelevantNode = (mutations: MutationRecord[]): boolean => {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType !== 1) continue
+        const el = node as Element
+        if (
+          el.matches?.('.user-profile-controls-outlet, section.controls, .user-main') ||
+          el.querySelector?.('.user-profile-controls-outlet, section.controls')
+        ) {
+          return true
+        }
+      }
     }
-    schedule()
+    return false
+  }
+
+  const observer = new MutationObserver(mutations => {
+    const currentUrl = window.location.href
+    const urlChanged = currentUrl !== lastUrl
+    if (urlChanged) {
+      lastUrl = currentUrl
+    }
+    if (!isUserSummaryPage()) return
+    if (urlChanged || !document.querySelector(`.${BUTTON_CLASS}`) || hasRelevantNode(mutations)) {
+      schedule()
+    }
   })
 
   observer.observe(document.body, { childList: true, subtree: true })

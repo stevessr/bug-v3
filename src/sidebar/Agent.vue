@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import katex from 'katex'
 import { nanoid } from 'nanoid'
 import { message as antMessage } from 'ant-design-vue'
+
+import '@/styles/antdOverrides.css'
 
 import { useAgentSettings } from '@/agent/useAgentSettings'
 import { describeScreenshot, generateChecklist, verifyChecklist } from '@/agent/agentService'
@@ -55,7 +56,10 @@ import type {
   AgentWorkflowScheduleCadence
 } from '@/agent/browserWorkflows'
 import AgentWorkflowPanel from '@/sidebar/components/AgentWorkflowPanel.vue'
-import AgentImageCropModal from '@/sidebar/components/AgentImageCropModal.vue'
+
+const AgentImageCropModal = defineAsyncComponent(
+  () => import('@/sidebar/components/AgentImageCropModal.vue')
+)
 
 const { settings, activeSubagent } = useAgentSettings()
 const {
@@ -192,8 +196,37 @@ marked.setOptions({
   gfm: true
 })
 
+const MARKDOWN_CACHE_LIMIT = 200
+const markdownRenderCache = new Map<string, string>()
+let katexModule: (typeof import('katex'))['default'] | null = null
+let katexLoadPromise: Promise<void> | null = null
+const katexReadyVersion = ref(0)
+
+const ensureKatexLoaded = () => {
+  if (katexModule || katexLoadPromise) return
+  katexLoadPromise = Promise.all([import('katex'), import('katex/dist/katex.min.css')])
+    .then(([mod]) => {
+      katexModule = mod.default
+      markdownRenderCache.clear()
+      katexReadyVersion.value++
+    })
+    .catch(() => {
+      katexLoadPromise = null
+    })
+}
+
 const renderMarkdown = (input: string) => {
   if (!input) return ''
+  // Subscribe rendered output to lazy KaTeX readiness so formulas re-render once loaded
+  void katexReadyVersion.value
+
+  const cached = markdownRenderCache.get(input)
+  if (cached !== undefined) {
+    markdownRenderCache.delete(input)
+    markdownRenderCache.set(input, cached)
+    return cached
+  }
+
   const blocks: Array<{ tex: string; display: boolean }> = []
   let source = input.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => {
     const id = blocks.length
@@ -206,15 +239,23 @@ const renderMarkdown = (input: string) => {
     return `${prefix}@@MATH_INLINE_${id}@@`
   })
   let html = marked.parse(source) as string
-  html = html.replace(/@@MATH_(BLOCK|INLINE)_(\d+)@@/g, (_, kind, index) => {
-    const item = blocks[Number(index)]
-    if (!item) return ''
-    return katex.renderToString(item.tex, {
-      displayMode: kind === 'BLOCK',
-      throwOnError: false
+  if (blocks.length > 0) {
+    if (!katexModule) {
+      ensureKatexLoaded()
+    }
+    html = html.replace(/@@MATH_(BLOCK|INLINE)_(\d+)@@/g, (_, kind, index) => {
+      const item = blocks[Number(index)]
+      if (!item) return ''
+      if (!katexModule) {
+        return item.display ? `$$${item.tex}$$` : `$${item.tex}$`
+      }
+      return katexModule.renderToString(item.tex, {
+        displayMode: kind === 'BLOCK',
+        throwOnError: false
+      })
     })
-  })
-  return DOMPurify.sanitize(html, {
+  }
+  const sanitized = DOMPurify.sanitize(html, {
     ADD_TAGS: [
       'math',
       'semantics',
@@ -229,6 +270,14 @@ const renderMarkdown = (input: string) => {
     ],
     ADD_ATTR: ['class', 'style']
   })
+  if (katexModule || blocks.length === 0) {
+    if (markdownRenderCache.size >= MARKDOWN_CACHE_LIMIT) {
+      const oldestKey = markdownRenderCache.keys().next().value
+      if (oldestKey !== undefined) markdownRenderCache.delete(oldestKey)
+    }
+    markdownRenderCache.set(input, sanitized)
+  }
+  return sanitized
 }
 
 const mcpSummary = computed(() => {
@@ -2040,6 +2089,7 @@ onUnmounted(() => {
     </div>
 
     <AgentImageCropModal
+      v-if="screenshotCropOpen"
       :open="screenshotCropOpen"
       :image-data-url="screenshotDraftDataUrl"
       @close="closeScreenshotCrop"
@@ -2049,8 +2099,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-@import 'katex/dist/katex.min.css';
-
 .agent-shell {
   display: flex;
   flex-direction: column;

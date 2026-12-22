@@ -8,10 +8,6 @@ export interface EmojiUrlRewriteResult {
   changedFields: EmojiUrlRewriteField[]
 }
 
-function cloneRegex(regex: RegExp): RegExp {
-  return new RegExp(regex.source, regex.flags)
-}
-
 export function buildEmojiUrlRewriteRegex(pattern: string, flags = 'g'): RegExp {
   const normalizedPattern = pattern.trim()
   if (!normalizedPattern) {
@@ -22,7 +18,8 @@ export function buildEmojiUrlRewriteRegex(pattern: string, flags = 'g'): RegExp 
 }
 
 export function rewriteEmojiUrlValue(value: string, regex: RegExp, replacement: string): string {
-  return value.replace(cloneRegex(regex), replacement)
+  regex.lastIndex = 0
+  return value.replace(regex, replacement)
 }
 
 function maybeRewriteValue(
@@ -47,11 +44,18 @@ export function rewriteEmojiUrlFields(
   replacement: string
 ): EmojiUrlRewriteResult {
   const changedFields: EmojiUrlRewriteField[] = []
-  const updatedEmoji: Emoji = { ...emoji }
+  let updatedEmoji: Emoji | null = null
+
+  const ensureCopy = () => {
+    if (!updatedEmoji) {
+      updatedEmoji = { ...emoji }
+    }
+    return updatedEmoji
+  }
 
   const rewrittenUrl = maybeRewriteValue(emoji.url, regex, replacement)
   if (rewrittenUrl.changed && rewrittenUrl.value) {
-    updatedEmoji.url = rewrittenUrl.value
+    ensureCopy().url = rewrittenUrl.value
     changedFields.push('url')
   }
 
@@ -71,14 +75,14 @@ export function rewriteEmojiUrlFields(
     }
 
     if (nextValue !== currentValue) {
-      updatedEmoji[field] = nextValue
+      ensureCopy()[field] = nextValue
       changedFields.push(field)
     }
   }
 
   return {
     changed: changedFields.length > 0,
-    emoji: changedFields.length > 0 ? updatedEmoji : emoji,
+    emoji: updatedEmoji ?? emoji,
     changedFields
   }
 }

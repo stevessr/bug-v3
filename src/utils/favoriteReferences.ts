@@ -1,42 +1,59 @@
 import type { Emoji, EmojiGroup } from '@/types/type'
 
-/** Resolve historical copied favorites and lightweight references against their owner group. */
-export function resolveFavoriteGroup(group: EmojiGroup, groups: EmojiGroup[]): EmojiGroup {
-  const sources = groups.filter(value => value.id !== 'favorites')
+interface FavoriteSourceIndex {
+  byKey: Map<string, Emoji>
+  byId: Map<string, { emoji: Emoji; groupId: string }>
+  byUrl: Map<string, { emoji: Emoji; groupId: string }>
+}
+
+function buildFavoriteSourceIndex(groups: EmojiGroup[]): FavoriteSourceIndex {
   const byKey = new Map<string, Emoji>()
   const byId = new Map<string, { emoji: Emoji; groupId: string }>()
   const byUrl = new Map<string, { emoji: Emoji; groupId: string }>()
-  for (const source of sources)
+  for (const source of groups) {
+    if (source.id === 'favorites') continue
     for (const emoji of source.emojis || []) {
       byKey.set(`${source.id}\0${emoji.id}`, emoji)
       byId.set(emoji.id, { emoji, groupId: source.id })
       if (!byUrl.has(emoji.url)) byUrl.set(emoji.url, { emoji, groupId: source.id })
     }
+  }
+  return { byKey, byId, byUrl }
+}
+
+function resolveFavoriteEntry(entry: Emoji, index: FavoriteSourceIndex): Emoji | null {
+  const referenced = entry.sourceGroupId && entry.sourceEmojiId
+  const source = referenced
+    ? {
+        emoji: index.byKey.get(`${entry.sourceGroupId}\0${entry.sourceEmojiId}`),
+        groupId: entry.sourceGroupId || ''
+      }
+    : index.byId.get(entry.id) || index.byUrl.get(entry.url)
+  // Deleted/archived references do not render broken tiles. Unmatched historical
+  // copies are retained so upgrading never silently loses user-owned images.
+  if (referenced && !source?.emoji) return null
+  const emoji: Emoji = source?.emoji
+    ? {
+        ...source.emoji,
+        groupId: source.groupId,
+        sourceGroupId: source.groupId,
+        sourceEmojiId: source.emoji.id,
+        usageCount: entry.usageCount || 0,
+        lastUsed: entry.lastUsed || 0,
+        addedAt: entry.addedAt
+      }
+    : { ...entry }
+  if (!emoji.url || !emoji.name) return null
+  return emoji
+}
+
+function resolveFavoriteGroupWithIndex(group: EmojiGroup, index: FavoriteSourceIndex): EmojiGroup {
+  if (!group.emojis?.length) return { ...group, emojis: [] }
   const resolved = new Map<string, Emoji>()
-  for (const entry of group.emojis || []) {
+  for (const entry of group.emojis) {
     if (!entry) continue
-    const referenced = entry.sourceGroupId && entry.sourceEmojiId
-    const source = referenced
-      ? {
-          emoji: byKey.get(`${entry.sourceGroupId}\0${entry.sourceEmojiId}`),
-          groupId: entry.sourceGroupId || ''
-        }
-      : byId.get(entry.id) || byUrl.get(entry.url)
-    // Deleted/archived references do not render broken tiles. Unmatched historical
-    // copies are retained so upgrading never silently loses user-owned images.
-    if (referenced && !source?.emoji) continue
-    const emoji: Emoji = source?.emoji
-      ? {
-          ...source.emoji,
-          groupId: source.groupId,
-          sourceGroupId: source.groupId,
-          sourceEmojiId: source.emoji.id,
-          usageCount: entry.usageCount || 0,
-          lastUsed: entry.lastUsed || 0,
-          addedAt: entry.addedAt
-        }
-      : { ...entry }
-    if (!emoji.url || !emoji.name) continue
+    const emoji = resolveFavoriteEntry(entry, index)
+    if (!emoji) continue
     const key = emoji.sourceGroupId ? `${emoji.sourceGroupId}\0${emoji.sourceEmojiId}` : emoji.url
     const previous = resolved.get(key)
     if (previous) {
@@ -50,6 +67,12 @@ export function resolveFavoriteGroup(group: EmojiGroup, groups: EmojiGroup[]): E
       (a, b) => (b.usageCount || 0) - (a.usageCount || 0) || (b.lastUsed || 0) - (a.lastUsed || 0)
     )
   }
+}
+
+/** Resolve historical copied favorites and lightweight references against their owner group. */
+export function resolveFavoriteGroup(group: EmojiGroup, groups: EmojiGroup[]): EmojiGroup {
+  if (!group.emojis?.length) return { ...group, emojis: [] }
+  return resolveFavoriteGroupWithIndex(group, buildFavoriteSourceIndex(groups))
 }
 
 /** Only store references/counters for known owners; never persist a second image copy. */
@@ -110,22 +133,18 @@ export function recordFavoriteUse(
   groups: EmojiGroup[],
   now = Date.now()
 ): EmojiGroup {
-  const normalized = resolveFavoriteGroup(group, groups)
-  const candidate = resolveFavoriteGroup(
+  const index = buildFavoriteSourceIndex(groups)
+  const normalized = resolveFavoriteGroupWithIndex(group, index)
+  const candidate = resolveFavoriteEntry(
     {
-      ...group,
-      emojis: [
-        {
-          ...emoji,
-          id: emoji.id || `fav-${now}-${Math.random().toString(36).slice(2, 8)}`,
-          name: emoji.name || '表情',
-          groupId: emoji.groupId || 'favorites',
-          usageCount: 0
-        }
-      ]
+      ...emoji,
+      id: emoji.id || `fav-${now}-${Math.random().toString(36).slice(2, 8)}`,
+      name: emoji.name || '表情',
+      groupId: emoji.groupId || 'favorites',
+      usageCount: 0
     },
-    groups
-  ).emojis[0]
+    index
+  )
   if (!candidate) return normalized
   const existing = normalized.emojis.find(item =>
     candidate.sourceGroupId

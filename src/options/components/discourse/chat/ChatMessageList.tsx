@@ -1,6 +1,6 @@
 import { computed, defineComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
-import { shouldFilterBlockedContent } from '../blocked'
+import { createBlockedUsernameSet, shouldFilterBlockedContent } from '../blocked'
 import type { ChatChannel, ChatMessage, DiscourseUser, ParsedContent } from '../types'
 import { parsePostContent } from '../parser/parsePostContent'
 import { getAvatarUrl } from '../utils'
@@ -41,7 +41,14 @@ export default defineComponent({
   ],
   setup(props, { emit }) {
     const listRef = ref<HTMLDivElement | null>(null)
-    const parsedCache = new Map<number, ParsedContent>()
+    const parsedCache = new Map<number, { html: string; baseUrl: string; parsed: ParsedContent }>()
+    const blockedUsernameSet = computed(() => createBlockedUsernameSet(props.blockedUsernames))
+    watch(
+      () => [props.channelId, props.baseUrl],
+      () => {
+        parsedCache.clear()
+      }
+    )
     const hasInitialisedScroll = ref(false)
     const stickToBottom = ref(true)
     const loadRequested = ref(false)
@@ -57,21 +64,24 @@ export default defineComponent({
         .replace(/'/g, '&#39;')
 
     const getParsedMessage = (message: ChatMessage) => {
-      const cached = parsedCache.get(message.id)
-      if (cached) return cached
       const html = message.cooked || `<p>${escapeHtml(message.message || '')}</p>`
+      const cached = parsedCache.get(message.id)
+      if (cached && cached.html === html && cached.baseUrl === props.baseUrl) {
+        return cached.parsed
+      }
       const parsed = parsePostContent(html, props.baseUrl)
-      parsedCache.set(message.id, parsed)
+      parsedCache.set(message.id, { html, baseUrl: props.baseUrl, parsed })
       return parsed
     }
 
     const orderedMessages = computed(() => {
       const current = (props.currentUsername || '').trim().toLowerCase()
+      const blocked = blockedUsernameSet.value
       return [...props.messages]
         .filter(message => {
           const sender = message.user?.username || message.username
           if (sender && sender.trim().toLowerCase() === current) return true // 自己的消息始终显示
-          return !shouldFilterBlockedContent(props.blockedUsernames, sender, props.exemptUsername)
+          return !shouldFilterBlockedContent(blocked, sender, props.exemptUsername)
         })
         .sort((a, b) => a.id - b.id)
     })

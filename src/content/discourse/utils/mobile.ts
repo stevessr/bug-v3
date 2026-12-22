@@ -311,11 +311,15 @@ export async function createMobileEmojiPicker(
     if (q === lastSearchQuery) return
     lastSearchQuery = q
 
+    let eagerSearchLoads = 0
     allEmojiImages.forEach(img => {
       const emojiName = emojiNameLower.get(img) || ''
       const visible = q === '' || emojiName.includes(q)
 
-      if (visible && q) loadPickerImage(img)
+      if (visible && q && eagerSearchLoads < PICKER_EAGER_IMAGE_COUNT) {
+        loadPickerImage(img)
+        eagerSearchLoads++
+      }
       img.style.display = visible ? '' : 'none'
     })
 

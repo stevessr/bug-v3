@@ -39,22 +39,39 @@ export async function findDuplicatesAcrossGroups(
     const { optimizedHashService } = await import('@/utils/optimizedHashService')
     await optimizedHashService.initializeWorkers()
 
-    // Collect all emojis with their URLs
+    // Collect all emojis with their URLs and pre-index for O(1) lookups
     const allEmojis: DuplicateItem[] = []
     const emojiUrls: string[] = []
+    const urlSet = new Set<string>()
+    const itemsByUrl = new Map<string, DuplicateItem[]>()
+    const groupMetaById = new Map<string, { total: number; indexById: Map<string, number> }>()
 
     for (const group of groups) {
       if (group.id === 'favorites') continue // Ignore favorites group
       const emojis = group.emojis || []
-      for (const emoji of emojis) {
+      const indexById = new Map<string, number>()
+      groupMetaById.set(group.id, { total: emojis.length, indexById })
+      for (let i = 0; i < emojis.length; i++) {
+        const emoji = emojis[i]
         if (!emoji) continue
-        allEmojis.push({
+        indexById.set(emoji.id, i)
+        const item: DuplicateItem = {
           emoji,
           groupId: group.id,
           groupName: group.name
-        })
-        if (emoji.url && !emoji.perceptualHash) {
-          emojiUrls.push(emoji.url)
+        }
+        allEmojis.push(item)
+        if (emoji.url) {
+          let list = itemsByUrl.get(emoji.url)
+          if (!list) {
+            list = []
+            itemsByUrl.set(emoji.url, list)
+          }
+          list.push(item)
+          if (!emoji.perceptualHash && !urlSet.has(emoji.url)) {
+            urlSet.add(emoji.url)
+            emojiUrls.push(emoji.url)
+          }
         }
       }
     }
@@ -89,29 +106,29 @@ export async function findDuplicatesAcrossGroups(
         batchSize: 20,
         quality: 'medium',
         onProgress: (processed, _total) => {
-          // Map progress back to the original progress callback format
-          const processedEmoji = allEmojis.find(e => e.emoji.url === emojiUrls[processed - 1])
+          const url = emojiUrls[processed - 1]
+          const processedEmoji = url ? itemsByUrl.get(url)?.[0] : undefined
           if (processedEmoji && onProgress) {
-            const group = groups.find(g => g.id === processedEmoji.groupId)
-            const groupEmojis = group?.emojis || []
-            const groupTotal = groupEmojis.length
+            const meta = groupMetaById.get(processedEmoji.groupId)
             onProgress({
               total: totalEmojis,
-              processed: processed, // This is hash calculation progress
+              processed,
               group: processedEmoji.groupName,
               emojiName: processedEmoji.emoji.name,
-              groupTotal,
-              groupProcessed: groupEmojis.findIndex(e => e && e.id === processedEmoji.emoji.id) + 1
+              groupTotal: meta?.total ?? 0,
+              groupProcessed: (meta?.indexById.get(processedEmoji.emoji.id) ?? -1) + 1
             })
           }
         }
       })
 
-      // Update emojis with calculated hashes
+      // Update all emojis sharing each calculated hash URL
       for (const result of hashResults) {
-        const emoji = allEmojis.find(e => e.emoji.url === result.url)
-        if (emoji && result.hash && !result.error) {
-          emoji.emoji.perceptualHash = result.hash
+        if (!result.hash || result.error) continue
+        const items = itemsByUrl.get(result.url)
+        if (!items) continue
+        for (const item of items) {
+          item.emoji.perceptualHash = result.hash
         }
       }
     }

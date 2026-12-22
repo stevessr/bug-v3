@@ -1,4 +1,4 @@
-import { addEmojisToMap, clearEmojiMap, type EmojiShortcode } from '../bbcode'
+import { addEmojisToMap, clearEmojiMap, type EmojiShortcode } from '../bbcode/emojiShortcode'
 import { pageFetch, extractData, rewriteEmojiUrlForCdn } from '../utils'
 
 let currentOrigin: string | null = null

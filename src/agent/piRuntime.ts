@@ -97,6 +97,7 @@ type RunOptions = {
 }
 
 const THREAD_STORAGE_PREFIX = 'pi-agent-thread-v2:'
+const MAX_CACHED_RUNTIMES = 10
 const runtimeRegistry = new Map<string, ThreadRuntime>()
 
 const DEFAULT_RUNTIME_PERMISSIONS: AgentPermissions = {
@@ -112,26 +113,34 @@ const DEFAULT_RUNTIME_PERMISSIONS: AgentPermissions = {
   fileAccess: true
 }
 
-const cloneMessages = (messages: AiMessage[]): AiMessage[] =>
-  JSON.parse(
-    JSON.stringify(
-      messages.map(message => {
-        if (message.role !== 'user' || !Array.isArray(message.content)) return message
-        const imageCount = message.content.filter(block => block.type === 'image').length
-        if (!imageCount) return message
-        return {
-          ...message,
-          content: [
-            ...message.content.filter(block => block.type !== 'image'),
-            {
-              type: 'text',
-              text: `[${imageCount} 张用户图片已用于本轮视觉上下文，原始数据未持久化]`
-            }
-          ]
+const sanitizeMessagesForStorage = (messages: AiMessage[]): AiMessage[] =>
+  messages.map(message => {
+    if (message.role !== 'user' || !Array.isArray(message.content)) return message
+    const imageCount = message.content.filter(block => block.type === 'image').length
+    if (!imageCount) return message
+    return {
+      ...message,
+      content: [
+        ...message.content.filter(block => block.type !== 'image'),
+        {
+          type: 'text',
+          text: `[${imageCount} 张用户图片已用于本轮视觉上下文，原始数据未持久化]`
         }
-      })
-    )
-  )
+      ]
+    }
+  })
+
+const setCachedRuntime = (threadId: string, runtime: ThreadRuntime) => {
+  if (runtimeRegistry.has(threadId)) {
+    runtimeRegistry.delete(threadId)
+  }
+  runtimeRegistry.set(threadId, runtime)
+  while (runtimeRegistry.size > MAX_CACHED_RUNTIMES) {
+    const oldestKey = runtimeRegistry.keys().next().value
+    if (oldestKey === undefined) break
+    runtimeRegistry.delete(oldestKey)
+  }
+}
 
 const normalizeStoredMessages = (messages: unknown): AiMessage[] => {
   if (!Array.isArray(messages)) return []
@@ -338,7 +347,7 @@ const createThreadRuntime = (
     model: buildPiModel(settings, subagent),
     tools: []
   }
-  runtimeRegistry.set(threadId, runtime)
+  setCachedRuntime(threadId, runtime)
   return runtime
 }
 
@@ -475,7 +484,7 @@ const buildUserMessage = (input: string, images?: ImageContent[]): AiMessage => 
 
 const persistRuntime = (runtime: ThreadRuntime) => {
   writeStoredThreadState(runtime.id, {
-    messages: cloneMessages(runtime.messages),
+    messages: sanitizeMessagesForStorage(runtime.messages),
     pendingTool: runtime.pendingTool
   })
 }

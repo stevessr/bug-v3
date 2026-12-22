@@ -109,6 +109,7 @@ declare global {
   const getFile: typeof import('./utils/telegramResolver').getFile
   const getForumForCdnDomain: typeof import('./utils/cdnMapping').getForumForCdnDomain
   const getForumFromUrl: typeof import('./utils/cdnMapping').getForumFromUrl
+  const getMediaDedupeKey: typeof import('./utils/xMediaKey').getMediaDedupeKey
   const getMessage: typeof import('./utils/i18n').getMessage
   const getPreferredEmojiMarkdownUrl: typeof import('./utils/emojiMarkdown').getPreferredEmojiMarkdownUrl
   const getSettings: typeof import('./utils/simpleStorage').getSettings
@@ -457,6 +458,7 @@ declare module 'vue' {
     readonly getFile: UnwrapRef<typeof import('./utils/telegramResolver')['getFile']>
     readonly getForumForCdnDomain: UnwrapRef<typeof import('./utils/cdnMapping')['getForumForCdnDomain']>
     readonly getForumFromUrl: UnwrapRef<typeof import('./utils/cdnMapping')['getForumFromUrl']>
+    readonly getMediaDedupeKey: UnwrapRef<typeof import('./utils/xMediaKey')['getMediaDedupeKey']>
     readonly getMessage: UnwrapRef<typeof import('./utils/i18n')['getMessage']>
     readonly getPreferredEmojiMarkdownUrl: UnwrapRef<typeof import('./utils/emojiMarkdown')['getPreferredEmojiMarkdownUrl']>
     readonly getSettings: UnwrapRef<typeof import('./utils/simpleStorage')['getSettings']>

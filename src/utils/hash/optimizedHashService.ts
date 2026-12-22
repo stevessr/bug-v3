@@ -11,9 +11,7 @@ export class OptimizedHashService {
     high: 32
   }
 
-  private readonly WORKER_COUNT = navigator.hardwareConcurrency || 4
   private workers: Worker[] = []
-  private workerReady: boolean[] = []
   private wasmAvailable = false
 
   // Cache for binary representations of hashes
@@ -45,78 +43,8 @@ export class OptimizedHashService {
       }
     }
 
-    // Fallback to Web Workers
-    const workerCode = `
-      self.onmessage = function(e) {
-        const { imageData, size, url } = e.data
-
-        try {
-          const hash = calculateHashFromImageData(imageData, size)
-          self.postMessage({ success: true, url, hash })
-        } catch (error) {
-          self.postMessage({ success: false, url, error: error.message })
-        }
-      }
-
-      function calculateHashFromImageData(imageData, size) {
-        const data = imageData.data
-        const width = imageData.width
-        const height = imageData.height
-
-        // Convert to grayscale and resize if needed
-        const grayData = new Uint8Array(size * size)
-        const xStep = width / size
-        const yStep = height / size
-
-        for (let y = 0; y < size; y++) {
-          for (let x = 0; x < size; x++) {
-            const srcX = Math.floor(x * xStep)
-            const srcY = Math.floor(y * yStep)
-            const srcIndex = (srcY * width + srcX) * 4
-
-            const r = data[srcIndex]
-            const g = data[srcIndex + 1]
-            const b = data[srcIndex + 2]
-            grayData[y * size + x] = (r + g + b) / 3
-          }
-        }
-
-        // Calculate average
-        let sum = 0
-        for (let i = 0; i < grayData.length; i++) {
-          sum += grayData[i]
-        }
-        const average = sum / grayData.length
-
-        // Generate hash
-        let hash = ''
-        for (let i = 0; i < grayData.length; i++) {
-          hash += grayData[i] > average ? '1' : '0'
-        }
-
-        // Convert to hex
-        let hexHash = ''
-        for (let i = 0; i < hash.length; i += 4) {
-          const chunk = hash.slice(i, i + 4)
-          hexHash += parseInt(chunk, 2).toString(16)
-        }
-
-        return hexHash
-      }
-    `
-
-    const blob = new Blob([workerCode], { type: 'application/javascript' })
-    const workerUrl = URL.createObjectURL(blob)
-
-    try {
-      for (let i = 0; i < this.WORKER_COUNT; i++) {
-        const worker = new Worker(workerUrl)
-        this.workers.push(worker)
-        this.workerReady.push(true)
-      }
-    } finally {
-      URL.revokeObjectURL(workerUrl)
-    }
+    // 保留空实现以兼容调用方（calculateHashFromBlob 在主线程 / WASM 中执行，避免空转 Worker 线程）
+    if (this.workers.length > 0) return
   }
 
   async calculateHash(url: string, options: HashCalculationOptions = {}): Promise<string> {
@@ -330,24 +258,31 @@ export class OptimizedHashService {
     // 尝试使用 WASM 批量处理
     if (useWASM && this.wasmAvailable && images.length > 1) {
       try {
-        const imageDataList: ImageData[] = []
-
-        for (const { url: _url, blob } of images) {
+        const imageDataEntries: Array<{ origIndex: number; imageData: ImageData }> = []
+        for (let i = 0; i < images.length; i++) {
+          const { blob } = images[i]
           if (!blob) continue
 
           const imageData = await this.blobToImageData(blob, size)
           if (imageData) {
-            imageDataList.push(imageData)
+            imageDataEntries.push({ origIndex: i, imageData })
           }
         }
 
-        if (imageDataList.length > 0) {
+        if (imageDataEntries.length > 0) {
           console.log(
-            `[OptimizedHashService] Using WASM batch processing for ${imageDataList.length} images`
+            `[OptimizedHashService] Using WASM batch processing for ${imageDataEntries.length} images`
           )
-          const wasmResults = await wasmHashService.calculateBatchHashes(imageDataList, size)
+          const wasmResults = await wasmHashService.calculateBatchHashes(
+            imageDataEntries.map(entry => entry.imageData),
+            size
+          )
+          const wasmByOrigIndex = new Map<number, (typeof wasmResults)[number]>()
+          for (let k = 0; k < imageDataEntries.length; k++) {
+            wasmByOrigIndex.set(imageDataEntries[k].origIndex, wasmResults[k])
+          }
 
-          // 将 WASM 结果映射回 URL
+          // 将 WASM 结果按原始索引精确映射回 URL，避免失败项导致错位
           for (let i = 0; i < images.length; i++) {
             const { url, blob, fromCache } = images[i]
             if (!blob) {
@@ -355,7 +290,7 @@ export class OptimizedHashService {
               continue
             }
 
-            const wasmResult = wasmResults[i]
+            const wasmResult = wasmByOrigIndex.get(i)
             if (wasmResult && !wasmResult.error) {
               results.push({
                 url,
@@ -560,22 +495,27 @@ export class OptimizedHashService {
       hashCached: boolean
     }>
   }> {
-    const details = []
+    const details: Array<{
+      url: string
+      imageCached: boolean
+      hashCached: boolean
+    }> = []
     let cachedImages = 0
     let cachedHashes = 0
 
-    for (const url of urls) {
-      const imageCached = !!(await imageCacheService.getImage(url))
-      const hashCached = !!(await imageCacheService.getHash(url))
-
-      if (imageCached) cachedImages++
-      if (hashCached) cachedHashes++
-
-      details.push({
-        url,
-        imageCached,
-        hashCached
+    // 避免逐条读取完整 Blob 到内存；仅检查缓存元数据/哈希存在性
+    const statusList = await Promise.all(
+      urls.map(async url => {
+        const hash = await imageCacheService.getHash(url)
+        const hashCached = !!hash
+        const imageCached = hashCached
+        return { url, imageCached, hashCached }
       })
+    )
+    for (const detail of statusList) {
+      if (detail.imageCached) cachedImages++
+      if (detail.hashCached) cachedHashes++
+      details.push(detail)
     }
 
     const needsDownload = urls.length - cachedImages
@@ -921,56 +861,40 @@ export class OptimizedHashService {
     // For each bucket, compare items within the bucket
     // Also compare with neighboring buckets (prefixes that differ by small amounts)
     const bucketKeys = Array.from(prefixBuckets.keys()).sort()
-    const processedPairs = new Set<string>()
+    let comparisonCount = 0
 
     for (let bucketIdx = 0; bucketIdx < bucketKeys.length; bucketIdx++) {
       const prefix = bucketKeys[bucketIdx]
       const bucket = prefixBuckets.get(prefix)
       if (!bucket) continue
 
-      // Compare within this bucket
+      // Compare within this bucket (j = i + 1 guarantees unique pairs without a Set)
       for (let i = 0; i < bucket.length; i++) {
+        const item1 = bucket[i]
         for (let j = i + 1; j < bucket.length; j++) {
-          const item1 = bucket[i]
           const item2 = bucket[j]
-          const pairKey =
-            item1.id < item2.id ? `${item1.id}:${item2.id}` : `${item2.id}:${item1.id}`
-
-          if (!processedPairs.has(pairKey)) {
-            processedPairs.add(pairKey)
-            const distance = this.hammingDistanceFast(item1.hash, item2.hash)
-            if (distance <= threshold) {
-              uf.union(item1.id, item2.id)
-            }
+          comparisonCount++
+          const distance = this.hammingDistanceFast(item1.hash, item2.hash)
+          if (distance <= threshold) {
+            uf.union(item1.id, item2.id)
           }
         }
       }
 
-      // Compare with nearby buckets (within hamming distance range of prefix)
-      // Since threshold is typically 10-15 and prefix is 2 hex chars (8 bits),
-      // we need to check buckets whose prefix differs by at most threshold bits
+      // Compare with nearby buckets (otherIdx = bucketIdx + 1 guarantees unique cross-bucket pairs)
       for (let otherIdx = bucketIdx + 1; otherIdx < bucketKeys.length; otherIdx++) {
         const otherPrefix = bucketKeys[otherIdx]
         const prefixDistance = this.hammingDistanceFast(prefix, otherPrefix)
-
-        // If prefix distance already exceeds threshold, remaining hashes can't match
-        // But we need to be careful - the rest of the hash could compensate
-        // So we check if prefix distance is within a reasonable range
         if (prefixDistance > threshold) continue
 
         const otherBucket = prefixBuckets.get(otherPrefix)
         if (!otherBucket) continue
         for (const item1 of bucket) {
           for (const item2 of otherBucket) {
-            const pairKey =
-              item1.id < item2.id ? `${item1.id}:${item2.id}` : `${item2.id}:${item1.id}`
-
-            if (!processedPairs.has(pairKey)) {
-              processedPairs.add(pairKey)
-              const distance = this.hammingDistanceFast(item1.hash, item2.hash)
-              if (distance <= threshold) {
-                uf.union(item1.id, item2.id)
-              }
+            comparisonCount++
+            const distance = this.hammingDistanceFast(item1.hash, item2.hash)
+            if (distance <= threshold) {
+              uf.union(item1.id, item2.id)
             }
           }
         }
@@ -1003,7 +927,7 @@ export class OptimizedHashService {
     const endTime = performance.now()
     console.log(
       `[OptimizedHashService] findDuplicatesOptimizedJS: ${items.length} items, ` +
-        `${result.size} duplicate groups, ${processedPairs.size} comparisons, ` +
+        `${result.size} duplicate groups, ${comparisonCount} comparisons, ` +
         `${(endTime - startTime).toFixed(2)}ms`
     )
 
@@ -1023,7 +947,6 @@ export class OptimizedHashService {
       worker.terminate()
     }
     this.workers = []
-    this.workerReady = []
 
     // Cleanup WASM
     await wasmHashService.cleanup()

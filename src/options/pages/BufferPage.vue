@@ -12,12 +12,9 @@ import {
 import { QuestionCircleOutlined, SyncOutlined, CheckCircleOutlined } from '@ant-design/icons-vue'
 
 import type { OptionsInject } from '../types'
-import ImageCropper from '../components/ImageCropper.vue'
 import FileUploader from '../components/FileUploader.vue'
 import FileListDisplay from '../components/FileListDisplay.vue'
 import GroupSelector from '../components/GroupSelector.vue'
-import CreateGroupModal from '../components/CreateGroupModal.vue'
-import TelegramStickerModal from '../modals/TelegramStickerModal.vue'
 import BufferEmojiGrid from '../components/BufferEmojiGrid'
 
 import { useBufferBatch } from './composables/useBufferBatch'
@@ -32,10 +29,13 @@ import {
   normalizeEmojiFilename,
   parseEmojiPackFolderName
 } from '@/options/utils/folderUpload'
-import { getEmojiImageUrlWithLoading } from '@/utils/imageUrlHelper'
-import { shouldPreferCache, shouldUseImageCache } from '@/utils/imageCachePolicy'
 import CachedImage from '@/components/CachedImage.vue'
 
+const ImageCropper = defineAsyncComponent(() => import('../components/ImageCropper.vue'))
+const CreateGroupModal = defineAsyncComponent(() => import('../components/CreateGroupModal.vue'))
+const TelegramStickerModal = defineAsyncComponent(
+  () => import('../modals/TelegramStickerModal.vue')
+)
 const VideoToAnimationConverter = defineAsyncComponent({
   loader: () => import('../components/VideoToAnimationConverter.vue'),
   delay: 100,
@@ -50,23 +50,10 @@ const { emojiStore, openEditEmoji } = options
 // 模板中通过该 computed 读取，避免依赖注入对象在模板里的类型收窄行为。
 const settings = computed(() => emojiStore.settings)
 
-// 图片缓存状态管理
-const imageSources = ref<Map<string, string>>(new Map())
-const loadingStates = ref<Map<string, boolean>>(new Map())
-let imageSourcesInitId = 0 // 用于取消过时的初始化
-let isInitializingImageSources = false // 防止并发初始化
-let pendingImageSourcesReinit = false
-let isComponentUnmounted = false
-
 // Computed
 const bufferGroup = computed(() =>
   emojiStore.groups.find(g => g.id === 'buffer' || g.name === '缓冲区')
 )
-
-// 获取缓冲区表情
-const bufferEmojis = computed(() => {
-  return bufferGroup.value?.emojis || []
-})
 
 // 上传项目分类（用于水平卡片布局）
 interface UploadCardItem {
@@ -83,6 +70,8 @@ interface UploadCardItem {
 // Upload progress state (must be defined before categorizedUploadItems)
 const uploadProgress = ref<UploadProgressItem[]>([])
 
+const fileInfoMap = computed(() => new Map(selectedFiles.value.map(f => [f.id, f])))
+
 const globalUploadWaitItem = computed(() =>
   uploadProgress.value.find(
     progress => progress.waitingFor && !progress.error && progress.percent < 100
@@ -90,14 +79,19 @@ const globalUploadWaitItem = computed(() =>
 )
 
 const categorizedUploadItems = computed(() => {
-  if (uploadProgress.value.length === 0)
-    return { completed: [], uploading: [], waiting: [], pending: [], error: [] }
+  const completed: UploadCardItem[] = []
+  const uploading: UploadCardItem[] = []
+  const waiting: UploadCardItem[] = []
+  const pending: UploadCardItem[] = []
+  const error: UploadCardItem[] = []
 
-  // 构建 ID -> fileInfo 映射，避免因 uploadProgress 移除已完成项导致索引不匹配
-  const fileInfoMap = new Map(selectedFiles.value.map(f => [f.id, f]))
+  if (uploadProgress.value.length === 0) {
+    return { completed, uploading, waiting, pending, error }
+  }
 
-  const items: UploadCardItem[] = uploadProgress.value.map(progress => {
-    const fileInfo = fileInfoMap.get(progress.id)
+  const infoMap = fileInfoMap.value
+  for (const progress of uploadProgress.value) {
+    const fileInfo = infoMap.get(progress.id)
     let status: UploadCardItem['status'] = 'pending'
 
     if (progress.error) {
@@ -110,7 +104,7 @@ const categorizedUploadItems = computed(() => {
       status = 'uploading'
     }
 
-    return {
+    const card: UploadCardItem = {
       id: progress.id || fileInfo?.id || `upload-${progress.fileName}`,
       fileName: progress.fileName,
       previewUrl: progress.previewUrl || fileInfo?.previewUrl || '',
@@ -120,120 +114,20 @@ const categorizedUploadItems = computed(() => {
       waitingFor: progress.waitingFor,
       waitStart: progress.waitStart
     }
-  })
 
-  return {
-    completed: items.filter(item => item.status === 'completed'),
-    // 只显示正在上传的卡片，全局等待的不逐个显示
-    uploading: items.filter(item => item.status === 'uploading'),
-    // 全局等待中的项，不渲染卡片，只在统计中计数
-    waiting: items.filter(item => item.status === 'waiting'),
-    // pending 状态（未进入协程队列）不显示任何东西
-    pending: items.filter(item => item.status === 'pending'),
-    error: items.filter(item => item.status === 'error')
+    if (status === 'completed') completed.push(card)
+    else if (status === 'uploading') uploading.push(card)
+    else if (status === 'waiting') waiting.push(card)
+    else if (status === 'pending') pending.push(card)
+    else error.push(card)
   }
+
+  return { completed, uploading, waiting, pending, error }
 })
-
-// 初始化图片缓存（带并发控制）
-const initializeImageSources = async () => {
-  if (!bufferEmojis.value.length || isComponentUnmounted) return
-
-  // 如果正在初始化，增加 ID 以取消当前初始化
-  const currentInitId = ++imageSourcesInitId
-
-  // 如果已经在初始化中，标记待重跑并在当前轮结束后继续
-  if (isInitializingImageSources) {
-    pendingImageSourcesReinit = true
-    console.log('[BufferPage] Image sources initialization already in progress, will restart')
-    return
-  }
-
-  isInitializingImageSources = true
-
-  console.log('[BufferPage] Initializing image sources for buffer:', bufferEmojis.value.length)
-  console.log('[BufferPage] Cache enabled:', shouldUseImageCache(emojiStore.settings))
-
-  const newSources = new Map<string, string>()
-  const newLoadingStates = new Map<string, boolean>()
-  const emojisSnapshot = bufferEmojis.value.slice()
-  const IMAGE_SOURCE_INIT_CONCURRENCY = 8
-
-  try {
-    // 使用有限并发 worker 池，避免海量缓冲区表情同时抢占 IndexedDB / 网络请求
-    let nextIndex = 0
-    const results: Array<{ emojiId: string; url: string; isLoading: boolean } | null> = new Array(
-      emojisSnapshot.length
-    ).fill(null)
-
-    const runWorker = async () => {
-      while (true) {
-        if (currentInitId !== imageSourcesInitId || isComponentUnmounted) return
-        const idx = nextIndex++
-        if (idx >= emojisSnapshot.length) return
-        const emoji = emojisSnapshot[idx]
-
-        try {
-          if (shouldPreferCache(emojiStore.settings, emoji.displayUrl || emoji.url || '')) {
-            const result = await getEmojiImageUrlWithLoading(emoji, { preferCache: true })
-            results[idx] = { emojiId: emoji.id, url: result.url, isLoading: result.isLoading }
-          } else {
-            const fallbackSrc = emoji.displayUrl || emoji.url
-            results[idx] = { emojiId: emoji.id, url: fallbackSrc, isLoading: false }
-          }
-        } catch (error) {
-          console.warn(`[BufferPage] Failed to get image source for ${emoji.name}:`, error)
-          const fallbackSrc = emoji.displayUrl || emoji.url
-          results[idx] = { emojiId: emoji.id, url: fallbackSrc, isLoading: false }
-        }
-      }
-    }
-
-    const workerCount = Math.min(IMAGE_SOURCE_INIT_CONCURRENCY, emojisSnapshot.length)
-    await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
-
-    // 最后一次检查是否被取消
-    if (currentInitId === imageSourcesInitId && !isComponentUnmounted) {
-      for (const item of results) {
-        if (item) {
-          newSources.set(item.emojiId, item.url)
-          newLoadingStates.set(item.emojiId, item.isLoading)
-        }
-      }
-
-      imageSources.value = newSources
-      loadingStates.value = newLoadingStates
-      console.log('[BufferPage] Image sources initialized:', imageSources.value.size)
-    }
-  } finally {
-    isInitializingImageSources = false
-    if (pendingImageSourcesReinit && !isComponentUnmounted) {
-      pendingImageSourcesReinit = false
-      void initializeImageSources()
-    }
-  }
-}
-
-// 监听缓冲区表情变化（使用防抖）
-// 优化：改为浅监听，只监听数组引用和长度变化
-let initDebounceTimer: ReturnType<typeof setTimeout> | null = null
-watch(
-  () => [bufferEmojis.value, bufferEmojis.value.length],
-  () => {
-    // 防抖：快速变化时只执行最后一次
-    if (initDebounceTimer) {
-      clearTimeout(initDebounceTimer)
-    }
-    initDebounceTimer = setTimeout(() => {
-      console.log('[BufferPage] Buffer emojis changed, reinitializing image sources')
-      initializeImageSources()
-    }, 100)
-  }
-)
 
 // 组件挂载时初始化
 onMounted(() => {
   console.log('[BufferPage] Component mounted')
-  initializeImageSources()
 })
 
 // State
@@ -922,23 +816,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  isComponentUnmounted = true
   void flushAndDisposePersistence()
   selectedFiles.value.forEach(item => URL.revokeObjectURL(item.previewUrl))
   if (progressInterval) {
     clearInterval(progressInterval)
-  }
-  // 清理增量保存定时器 (CollaborativeUpload has its own cleanup, but we can call safe cleanup here)
-  // useCollaborativeUpload manages its own timers, but we might want to ensure everything stops
-  // The composable exposes stopIncrementalSaveTimer but it's internal to the composable mostly.
-  // Actually we need to make sure we stop it if we start it.
-  // We can't easily access the internal timer of the composable from here unless we exposed a cleanup function.
-  // But wait, useCollaborativeUpload returns cancelCollaborativeUpload which stops everything.
-  // And it cleans up on unmount? No, we need to call it.
-
-  // 清理防抖定时器
-  if (initDebounceTimer) {
-    clearTimeout(initDebounceTimer)
   }
 })
 </script>
@@ -1646,7 +1527,11 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 创建新分组对话框 -->
-    <CreateGroupModal v-model:visible="showCreateGroupDialog" @create="handleCreateGroup" />
+    <CreateGroupModal
+      v-if="showCreateGroupDialog"
+      v-model:visible="showCreateGroupDialog"
+      @create="handleCreateGroup"
+    />
 
     <!-- 图片切割器 -->
     <ImageCropper
@@ -1658,6 +1543,6 @@ onBeforeUnmount(() => {
     />
 
     <!-- Telegram 导入模态框 -->
-    <TelegramStickerModal v-model="showTelegramModal" />
+    <TelegramStickerModal v-if="showTelegramModal" v-model="showTelegramModal" />
   </div>
 </template>

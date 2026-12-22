@@ -395,6 +395,7 @@ const streamSse = async (
   const result: AssistantMessage = { role: 'assistant', content: [], usage: null }
   const toolBuffers = new Map<string, { name: string; raw: string }>()
   const toolIdsByIndex = new Map<number, string>()
+  let lastToolId: string | null = null
   const state = { text: '', thinking: '' }
 
   const processEvent = (raw: string) => {
@@ -417,6 +418,7 @@ const streamSse = async (
         }
       } else if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
         const id = String(event.content_block.id || crypto.randomUUID())
+        lastToolId = id
         toolBuffers.set(id, { name: String(event.content_block.name || ''), raw: '' })
         result.content.push({
           type: 'toolCall',
@@ -440,10 +442,8 @@ const streamSse = async (
           else result.content.push({ type: 'thinking', thinking })
           options?.onDelta?.({ thinking })
         } else if (event.delta?.type === 'input_json_delta') {
-          const keys = [...toolBuffers.keys()]
-          const lastTool = keys[keys.length - 1]
-          if (lastTool) {
-            const current = toolBuffers.get(lastTool)
+          if (lastToolId) {
+            const current = toolBuffers.get(lastToolId)
             if (current) current.raw += String(event.delta.partial_json || '')
           }
         }
@@ -485,7 +485,6 @@ const streamSse = async (
       const existing = result.content.find(block => block.type === 'toolCall' && block.id === id)
       if (existing?.type === 'toolCall') {
         existing.name = current.name
-        existing.arguments = parseToolArguments(current.raw)
       } else {
         result.content.push({ type: 'toolCall', id, name: current.name, arguments: {} })
       }

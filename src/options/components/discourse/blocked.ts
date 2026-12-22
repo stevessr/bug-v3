@@ -64,16 +64,25 @@ export const getTopicAuthorUsername = (
   return resolveUsername(userId)
 }
 
+export const createBlockedUsernameSet = (blockedUsernames: string[]): Set<string> => {
+  const set = new Set<string>()
+  for (const name of blockedUsernames) {
+    const normalized = normalizeBlockUsername(name)
+    if (normalized) set.add(normalized)
+  }
+  return set
+}
+
 /**
  * 判断一条由 authorUsername 出版的、被视为被屏蔽集合 blockedUsernames
  * 之一的内容，是否应当被过滤掉。
  *
- * @param blockedUsernames  当前登录用户已忽略的用户名集合
+ * @param blockedUsernames  当前登录用户已忽略的用户名集合（支持预归一化 Set 实现 O(1) 查找）
  * @param authorUsername    内容作者
  * @param exemptUsername    当前正在浏览其主页的用户的用户名；若是作者本人则豁免
  */
 export const shouldFilterBlockedContent = (
-  blockedUsernames: string[],
+  blockedUsernames: string[] | ReadonlySet<string>,
   authorUsername?: string | null,
   exemptUsername?: string | null
 ): boolean => {
@@ -81,5 +90,8 @@ export const shouldFilterBlockedContent = (
   const author = normalizeBlockUsername(authorUsername)
   if (!author) return false
   if (exemptUsername && author === normalizeBlockUsername(exemptUsername)) return false
-  return blockedUsernames.some(name => normalizeBlockUsername(name) === author)
+  if (blockedUsernames instanceof Set) {
+    return blockedUsernames.has(author)
+  }
+  return (blockedUsernames as string[]).some(name => normalizeBlockUsername(name) === author)
 }

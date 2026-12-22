@@ -12,7 +12,7 @@ type Group = {
   emojis?: Array<unknown>
 }
 
-const { displayGroups, isImageUrl, touchRefFn } = defineProps({
+const { displayGroups, isImageUrl } = defineProps({
   displayGroups: { type: Array as PropType<Group[]>, required: true },
   // accept a generic Function to match parent's optional signature
   isImageUrl: { type: Function as PropType<Function> },
@@ -274,7 +274,6 @@ const onTouchCancel = () => {
           'is-drop-target': dropTargetId === group.id
         }"
         :draggable="group.id !== 'favorites'"
-        :ref="el => touchRefFn && touchRefFn(el as HTMLElement | null, group)"
         :data-group-id="group.id"
         @touchstart.prevent="onTouchStart(group, $event)"
         @touchmove="onTouchMove(group, $event)"

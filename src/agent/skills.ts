@@ -336,26 +336,31 @@ export async function discoverAllSkills(
     }
   }
 
-  // 从内置 MCP 服务发现工具
-  const enabledBuiltinMcps = getEnabledBuiltinMcpConfigs()
-  for (const mcpConfig of enabledBuiltinMcps) {
-    if (!isBuiltinMcpAvailable(mcpConfig.id)) continue
+  // 从内置 MCP 服务并行发现工具
+  const enabledBuiltinMcps = getEnabledBuiltinMcpConfigs().filter(cfg =>
+    isBuiltinMcpAvailable(cfg.id)
+  )
+  const discoveredBatches = await Promise.allSettled(
+    enabledBuiltinMcps.map(async mcpConfig => ({
+      mcpConfig,
+      tools: await discoverMcpTools(mcpConfig)
+    }))
+  )
+  for (const outcome of discoveredBatches) {
+    if (outcome.status === 'rejected') {
+      console.warn('[Skills] Failed to discover tools from builtin MCP:', outcome.reason)
+      continue
+    }
+    const { mcpConfig, tools } = outcome.value
+    for (const tool of tools) {
+      const hasBuiltin = BUILTIN_SKILLS.some(
+        s => s.mcpServerId === mcpConfig.id && s.mcpToolName === tool.name
+      )
+      if (hasBuiltin) continue
 
-    try {
-      const tools = await discoverMcpTools(mcpConfig)
-      for (const tool of tools) {
-        // 跳过已有内置 skill 的工具
-        const hasBuiltin = BUILTIN_SKILLS.some(
-          s => s.mcpServerId === mcpConfig.id && s.mcpToolName === tool.name
-        )
-        if (hasBuiltin) continue
-
-        const skill = mcpToolToSkill(mcpConfig.id, mcpConfig.name, tool)
-        skill.enabled = isSkillEnabled(skill.id)
-        skills.push(skill)
-      }
-    } catch (error) {
-      console.warn(`[Skills] Failed to discover tools from ${mcpConfig.name}:`, error)
+      const skill = mcpToolToSkill(mcpConfig.id, mcpConfig.name, tool)
+      skill.enabled = isSkillEnabled(skill.id)
+      skills.push(skill)
     }
   }
 
@@ -1213,12 +1218,28 @@ export function getRecentSkills(skills: Skill[], limit = 10): Skill[] {
 
 // ============ Skill 触发器匹配 ============
 
+const compiledTriggerRegexCache = new Map<string, RegExp | null>()
+function getCompiledTriggerRegex(trigger: string): RegExp | null {
+  if (compiledTriggerRegexCache.has(trigger)) {
+    return compiledTriggerRegexCache.get(trigger) ?? null
+  }
+  try {
+    const regex = new RegExp(trigger, 'i')
+    compiledTriggerRegexCache.set(trigger, regex)
+    return regex
+  } catch {
+    compiledTriggerRegexCache.set(trigger, null)
+    return null
+  }
+}
+
 /**
  * 匹配用户输入到 Skills
  */
 export function matchSkillsToInput(input: string, skills: Skill[]): SkillMatch[] {
   const matches: SkillMatch[] = []
   const inputLower = input.toLowerCase()
+  const inputWords = inputLower.split(/\s+/)
 
   for (const skill of skills) {
     if (!skill.enabled) continue
@@ -1230,25 +1251,22 @@ export function matchSkillsToInput(input: string, skills: Skill[]): SkillMatch[]
     // 1. 触发器匹配 (最高优先级)
     if (skill.triggers && skill.triggers.length > 0) {
       for (const trigger of skill.triggers) {
-        try {
-          const regex = new RegExp(trigger, 'i')
-          const match = input.match(regex)
-          if (match) {
-            const score = 100 + (skill.priority || 0)
-            if (score > bestScore) {
-              bestScore = score
-              matchedTrigger = trigger
-              // 提取捕获组作为参数
-              if (match.length > 1) {
-                extractedArgs = {}
-                for (let i = 1; i < match.length; i++) {
-                  extractedArgs[`arg${i}`] = match[i]
-                }
+        const regex = getCompiledTriggerRegex(trigger)
+        if (!regex) continue
+        const match = input.match(regex)
+        if (match) {
+          const score = 100 + (skill.priority || 0)
+          if (score > bestScore) {
+            bestScore = score
+            matchedTrigger = trigger
+            // 提取捕获组作为参数
+            if (match.length > 1) {
+              extractedArgs = {}
+              for (let i = 1; i < match.length; i++) {
+                extractedArgs[`arg${i}`] = match[i]
               }
             }
           }
-        } catch {
-          // 忽略无效正则
         }
       }
     }
@@ -1287,7 +1305,6 @@ export function matchSkillsToInput(input: string, skills: Skill[]): SkillMatch[]
 
     // 5. 描述匹配 (模糊匹配)
     const descWords = skill.description.toLowerCase().split(/\s+/)
-    const inputWords = inputLower.split(/\s+/)
     const matchedWords = descWords.filter(w =>
       inputWords.some(iw => iw.includes(w) || w.includes(iw))
     )
@@ -1429,6 +1446,7 @@ export function recommendSkills(
 ): Skill[] {
   const recommendations: Array<{ skill: Skill; score: number }> = []
   const stats = loadSkillStats()
+  const contentLower = context.pageContent ? context.pageContent.toLowerCase() : null
 
   for (const skill of allSkills) {
     if (!skill.enabled) continue
@@ -1453,8 +1471,7 @@ export function recommendSkills(
     }
 
     // 基于页面内容
-    if (context.pageContent) {
-      const contentLower = context.pageContent.toLowerCase()
+    if (contentLower) {
       if (skill.tags?.some(t => contentLower.includes(t.toLowerCase()))) {
         score += 15
       }

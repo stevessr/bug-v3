@@ -1,4 +1,4 @@
-import { computed, defineComponent, ref, shallowRef, watch } from 'vue'
+import { computed, defineComponent, shallowRef, watch } from 'vue'
 
 import { fetchDiscourseEmojiGroups } from '../linux.do/emojis'
 
@@ -101,6 +101,42 @@ const replaceTitleEmojiShortcodes = (html: string, emojiUrls: EmojiUrlMap) => {
  * caller explicitly selects the latter via `html` and this component keeps the
  * same sanitization boundary as post content.
  */
+const EMPTY_EMOJI_MAP: EmojiUrlMap = {}
+const sharedEmojiUrlsByOrigin = shallowRef<Map<string, EmojiUrlMap>>(new Map())
+const emojiUrlsInFlight = new Map<string, Promise<void>>()
+
+const ensureEmojiShortcodesForOrigin = (baseUrl: string): Promise<void> => {
+  if (!baseUrl || sharedEmojiUrlsByOrigin.value.has(baseUrl)) return Promise.resolve()
+  const existing = emojiUrlsInFlight.get(baseUrl)
+  if (existing) return existing
+
+  const promise = fetchDiscourseEmojiGroups(baseUrl)
+    .then(groups => {
+      const urls: EmojiUrlMap = {}
+      groups.forEach(group => {
+        group.emojis.forEach(emoji => {
+          if (!emoji.url) return
+          urls[emoji.name] = emoji.url
+          urls[emoji.id] = emoji.url
+        })
+      })
+      const next = new Map(sharedEmojiUrlsByOrigin.value)
+      next.set(baseUrl, urls)
+      sharedEmojiUrlsByOrigin.value = next
+    })
+    .catch(() => {
+      const next = new Map(sharedEmojiUrlsByOrigin.value)
+      next.set(baseUrl, EMPTY_EMOJI_MAP)
+      sharedEmojiUrlsByOrigin.value = next
+    })
+    .finally(() => {
+      emojiUrlsInFlight.delete(baseUrl)
+    })
+
+  emojiUrlsInFlight.set(baseUrl, promise)
+  return promise
+}
+
 export default defineComponent({
   name: 'EmojiTitle',
   props: {
@@ -110,9 +146,7 @@ export default defineComponent({
     className: { type: String, default: '' }
   },
   setup(props) {
-    const emojiUrls = ref<EmojiUrlMap>({})
     const sanitizer = shallowRef<DiscourseSanitizer | null>(null)
-    let emojiRequestId = 0
 
     const ensureSanitizer = () => {
       if (sanitizer.value) return
@@ -127,36 +161,17 @@ export default defineComponent({
 
     if (props.html) ensureSanitizer()
 
+    const hasShortcodeHint = computed(() => props.text.includes(':'))
+
     const rendered = computed(() => {
       const sanitize = sanitizer.value
       const source = props.html && sanitize ? sanitize(props.text) : escapeHtml(props.text)
-      const withEmoji = replaceTitleEmojiShortcodes(source, emojiUrls.value)
+      if (!hasShortcodeHint.value) return source
+      const emojiMap = sharedEmojiUrlsByOrigin.value.get(props.baseUrl) || EMPTY_EMOJI_MAP
+      const withEmoji = replaceTitleEmojiShortcodes(source, emojiMap)
+      if (withEmoji === source) return source
       return props.html && sanitize ? sanitize(withEmoji) : withEmoji
     })
-
-    const loadEmojiShortcodes = async (baseUrl: string) => {
-      const requestId = ++emojiRequestId
-      if (!baseUrl) {
-        emojiUrls.value = {}
-        return
-      }
-
-      try {
-        const groups = await fetchDiscourseEmojiGroups(baseUrl)
-        if (requestId !== emojiRequestId) return
-        const urls: EmojiUrlMap = {}
-        groups.forEach(group => {
-          group.emojis.forEach(emoji => {
-            if (!emoji.url) return
-            urls[emoji.name] = emoji.url
-            urls[emoji.id] = emoji.url
-          })
-        })
-        emojiUrls.value = urls
-      } catch {
-        if (requestId === emojiRequestId) emojiUrls.value = {}
-      }
-    }
 
     watch(
       () => props.html,
@@ -166,8 +181,12 @@ export default defineComponent({
     )
 
     watch(
-      () => props.baseUrl,
-      value => void loadEmojiShortcodes(value),
+      () => [props.baseUrl, hasShortcodeHint.value] as const,
+      ([baseUrl, needsEmoji]) => {
+        if (needsEmoji && baseUrl) {
+          void ensureEmojiShortcodesForOrigin(baseUrl)
+        }
+      },
       { immediate: true }
     )
 

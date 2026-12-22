@@ -138,7 +138,7 @@ export class WebDAVSyncTarget implements ISyncTarget {
 
   async push(data: SyncData, onProgress?: ProgressCallback): Promise<SyncResult> {
     try {
-      const dataStr = JSON.stringify(data, null, 2)
+      const dataStr = JSON.stringify(data)
       const dataSizeKB = (dataStr.length / 1024).toFixed(2)
       const itemCount = 1 + (data.emojiGroups?.length || 0)
 
@@ -365,7 +365,7 @@ export class S3SyncTarget implements ISyncTarget {
 
   async push(data: SyncData, onProgress?: ProgressCallback): Promise<SyncResult> {
     try {
-      const body = JSON.stringify(data, null, 2)
+      const body = JSON.stringify(data)
       const dataSizeKB = (body.length / 1024).toFixed(2)
       const itemCount = 1 + (data.emojiGroups?.length || 0)
 
@@ -620,58 +620,63 @@ export class CloudflareSyncTarget implements ISyncTarget {
         message: `准备推送 ${totalRequests} 个数据项...`
       })
 
-      for (const item of itemsToPush) {
-        try {
-          const jsonData = JSON.stringify(item.data)
-          const sizeKB = (jsonData.length / 1024).toFixed(2)
-          console.log(`[CloudflareSync] Pushing ${item.key}, size: ${jsonData.length} bytes`)
+      const CONCURRENCY = 5
+      let nextIndex = 0
 
-          // 开始处理这个项目，增加计数器（进度条立即前进）
-          completedRequests++
+      const pushWorker = async () => {
+        while (nextIndex < itemsToPush.length) {
+          const item = itemsToPush[nextIndex++]
+          try {
+            const jsonData = JSON.stringify(item.data)
+            const sizeKB = (jsonData.length / 1024).toFixed(2)
+            console.log(`[CloudflareSync] Pushing ${item.key}, size: ${jsonData.length} bytes`)
 
-          // 显示正在推送的项目
-          onProgress?.({
-            current: completedRequests,
-            total: totalRequests,
-            action: 'push',
-            message: `正在推送 ${item.displayName} (${sizeKB} KB)...`
-          })
+            completedRequests++
+            onProgress?.({
+              current: completedRequests,
+              total: totalRequests,
+              action: 'push',
+              message: `正在推送 ${item.displayName} (${sizeKB} KB)...`
+            })
 
-          const url = `${baseUrl}/${item.key}`
-          console.log(`[CloudflareSync] Pushing to URL: ${url}`)
-          const response = await fetch(url, {
-            method: 'POST',
-            headers,
-            body: jsonData
-          })
+            const url = `${baseUrl}/${item.key}`
+            console.log(`[CloudflareSync] Pushing to URL: ${url}`)
+            const response = await fetch(url, {
+              method: 'POST',
+              headers,
+              body: jsonData
+            })
 
-          if (!response.ok) {
-            // Try to get error details from response body
-            let errorDetail = response.statusText
-            try {
-              const errorBody = await response.text()
-              if (errorBody) {
-                errorDetail = `${response.statusText} - ${errorBody}`
+            if (!response.ok) {
+              let errorDetail = response.statusText
+              try {
+                const errorBody = await response.text()
+                if (errorBody) {
+                  errorDetail = `${response.statusText} - ${errorBody}`
+                }
+              } catch {
+                // Ignore parsing error
               }
-            } catch (e) {
-              // Ignore parsing error
+              console.error(`[CloudflareSync] Failed to push ${item.key}:`, errorDetail)
+              throw new Error(`Failed to push item ${item.key}: ${errorDetail}`)
             }
-            console.error(`[CloudflareSync] Failed to push ${item.key}:`, errorDetail)
-            throw new Error(`Failed to push item ${item.key}: ${errorDetail}`)
-          }
 
-          // 报告完成（保持同样的计数，只更新消息）
-          onProgress?.({
-            current: completedRequests,
-            total: totalRequests,
-            action: 'push',
-            message: `✓ 已推送 ${item.displayName}`
-          })
-        } catch (itemError) {
-          console.error(`[CloudflareSync] Error pushing ${item.key}:`, itemError)
-          throw itemError
+            onProgress?.({
+              current: completedRequests,
+              total: totalRequests,
+              action: 'push',
+              message: `✓ 已推送 ${item.displayName}`
+            })
+          } catch (itemError) {
+            console.error(`[CloudflareSync] Error pushing ${item.key}:`, itemError)
+            throw itemError
+          }
         }
       }
+
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, itemsToPush.length) }, () => pushWorker())
+      )
 
       return {
         success: true,
@@ -850,40 +855,47 @@ export class CloudflareSyncTarget implements ISyncTarget {
         message: `找到 ${keys.length} 个数据项，需要 ${totalRequests} 个请求`
       })
 
-      // 2. Fetch all keys sequentially to report progress
+      // 2. Fetch keys with bounded concurrency (5 in flight)
       const pulledItems: { key: string; data: Record<string, unknown> }[] = []
-      for (const key of keys) {
-        const displayName =
-          key.name === 'settings' ? '设置配置' : `表情组：${decodeURIComponent(key.name)}`
+      const CONCURRENCY = 5
+      let nextIndex = 0
 
-        // 开始处理这个项目，增加计数器（进度条立即前进）
-        completedRequests++
+      const pullWorker = async () => {
+        while (nextIndex < keys.length) {
+          const key = keys[nextIndex++]
+          const displayName =
+            key.name === 'settings' ? '设置配置' : `表情组：${decodeURIComponent(key.name)}`
 
-        // 显示正在拉取的项目
-        onProgress?.({
-          current: completedRequests,
-          total: totalRequests,
-          action: 'pull',
-          message: `正在拉取 ${displayName}...`
-        })
+          completedRequests++
+          onProgress?.({
+            current: completedRequests,
+            total: totalRequests,
+            action: 'pull',
+            message: `正在拉取 ${displayName}...`
+          })
 
-        const res = await fetch(`${baseUrl}/${key.name}`, { method: 'GET', headers })
-        if (!res.ok) {
-          console.warn(`Failed to fetch key ${key.name}, skipping.`)
-          continue
+          const res = await fetch(`${baseUrl}/${key.name}`, { method: 'GET', headers })
+          if (!res.ok) {
+            console.warn(`Failed to fetch key ${key.name}, skipping.`)
+            continue
+          }
+          const rawText = await res.text()
+          const data = JSON.parse(rawText) as Record<string, unknown>
+          const dataSizeKB = (rawText.length / 1024).toFixed(2)
+          pulledItems.push({ key: key.name, data })
+
+          onProgress?.({
+            current: completedRequests,
+            total: totalRequests,
+            action: 'pull',
+            message: `✓ 已拉取 ${displayName} (${dataSizeKB} KB)`
+          })
         }
-        const data = await res.json()
-        const dataSizeKB = (JSON.stringify(data).length / 1024).toFixed(2)
-        pulledItems.push({ key: key.name, data })
-
-        // 报告完成（保持同样的计数，只更新消息）
-        onProgress?.({
-          current: completedRequests,
-          total: totalRequests,
-          action: 'pull',
-          message: `✓ 已拉取 ${displayName} (${dataSizeKB} KB)`
-        })
       }
+
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, keys.length) }, () => pullWorker())
+      )
 
       // 3. Reconstruct the data
       onProgress?.({

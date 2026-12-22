@@ -26,6 +26,8 @@ export class TouchDragHandler {
   // Optional callback to decide whether a touchstart should begin a drag
   private shouldStartDrag?: (_e: TouchEvent, _element: HTMLElement) => boolean
   // bound handlers so we can remove listeners added to document
+  private readonly boundTouchStart: (e: TouchEvent) => void
+  private readonly boundElements = new WeakSet<HTMLElement>()
   private boundTouchMove: ((e: TouchEvent) => void) | null = null
   private boundTouchEnd: ((e: TouchEvent) => void) | null = null
   private boundTouchCancel: ((e: TouchEvent) => void) | null = null
@@ -40,15 +42,17 @@ export class TouchDragHandler {
     this.onDragMove = options.onDragMove
     this.onDragEnd = options.onDragEnd
     this.shouldStartDrag = options.shouldStartDrag
+    this.boundTouchStart = this.handleTouchStart.bind(this)
   }
 
   addTouchEvents(element: HTMLElement, isDraggable: boolean = true) {
-    if (!isDraggable) return
+    if (!isDraggable || this.boundElements.has(element)) return
+    this.boundElements.add(element)
 
     // Only listen for touchstart on the element. During touchstart we'll attach
     // move/end/cancel listeners to document so they fire even if the finger
     // leaves the original element.
-    element.addEventListener('touchstart', this.handleTouchStart.bind(this), { passive: false })
+    element.addEventListener('touchstart', this.boundTouchStart, { passive: false })
   }
 
   private handleTouchStart(e: TouchEvent) {

@@ -265,13 +265,32 @@ export default defineComponent({
       { immediate: true }
     )
 
-    // Parse posts and cache results
+    // Parse posts incrementally and reuse unchanged entries across infinite-scroll batches
+    const postParseCache = new Map<
+      number,
+      { cooked: string; baseUrl: string; parsed: ParsedContent }
+    >()
+    let cachedTopicId: number | null = null
+
     const parsedPosts = computed(() => {
-      if (!activeTopic.value?.post_stream?.posts) return new Map<number, ParsedContent>()
+      const topic = activeTopic.value
+      if (!topic?.post_stream?.posts) return new Map<number, ParsedContent>()
+
+      if (cachedTopicId !== topic.id) {
+        postParseCache.clear()
+        cachedTopicId = topic.id
+      }
 
       const map = new Map<number, ParsedContent>()
-      for (const post of activeTopic.value.post_stream.posts) {
-        map.set(post.id, parsePostContent(post.cooked, props.baseUrl))
+      for (const post of topic.post_stream.posts) {
+        const existing = postParseCache.get(post.id)
+        if (existing && existing.cooked === post.cooked && existing.baseUrl === props.baseUrl) {
+          map.set(post.id, existing.parsed)
+        } else {
+          const parsed = parsePostContent(post.cooked, props.baseUrl)
+          postParseCache.set(post.id, { cooked: post.cooked, baseUrl: props.baseUrl, parsed })
+          map.set(post.id, parsed)
+        }
       }
       return map
     })

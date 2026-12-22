@@ -11,31 +11,70 @@ let cachedGroups: EmojiGroup[] | null = null
 let cachedSettings: AppSettings | null = null
 let cachedFavorites: string[] | null = null
 let cacheTimestamp = 0
+let settingsTimestamp = 0
+let cachedDataInFlight: Promise<{
+  groups: EmojiGroup[]
+  settings: AppSettings
+  favorites: string[] | null
+}> | null = null
+let settingsInFlight: Promise<AppSettings> | null = null
 
 /** 常量定义 */
 const CACHE_TTL_MS = 30000 // 30 秒缓存有效期
 const CLEANUP_ALARM_NAME = 'periodic-storage-cleanup'
 const CLEANUP_INTERVAL_MINUTES = 24 * 60 // 24 小时（以分钟为单位）
 
+async function getCachedSettings(): Promise<AppSettings> {
+  const now = Date.now()
+  if (cachedSettings && now - settingsTimestamp < CACHE_TTL_MS) {
+    return cachedSettings
+  }
+  if (settingsInFlight) {
+    return settingsInFlight
+  }
+
+  settingsInFlight = storage
+    .getSettings()
+    .then(settings => {
+      cachedSettings = settings || defaultSettings
+      settingsTimestamp = Date.now()
+      return cachedSettings
+    })
+    .finally(() => {
+      settingsInFlight = null
+    })
+
+  return settingsInFlight
+}
+
 async function getCachedData() {
   const now = Date.now()
   if (cachedGroups && cachedSettings && now - cacheTimestamp < CACHE_TTL_MS) {
     return { groups: cachedGroups, settings: cachedSettings, favorites: cachedFavorites }
   }
+  if (cachedDataInFlight) {
+    return cachedDataInFlight
+  }
 
-  // 并行加载数据
-  const [groups, settings, favorites] = await Promise.all([
+  cachedDataInFlight = Promise.all([
     storage.getAllEmojiGroups(),
     storage.getSettings(),
     storage.getFavorites()
   ])
+    .then(([groups, settings, favorites]) => {
+      const resolvedAt = Date.now()
+      cachedGroups = groups || []
+      cachedSettings = settings || defaultSettings
+      cachedFavorites = favorites || []
+      cacheTimestamp = resolvedAt
+      settingsTimestamp = resolvedAt
+      return { groups: cachedGroups, settings: cachedSettings, favorites: cachedFavorites }
+    })
+    .finally(() => {
+      cachedDataInFlight = null
+    })
 
-  cachedGroups = groups || []
-  cachedSettings = settings || defaultSettings
-  cachedFavorites = favorites || []
-  cacheTimestamp = now
-
-  return { groups: cachedGroups, settings: cachedSettings, favorites: cachedFavorites }
+  return cachedDataInFlight
 }
 
 // 清除缓存（在数据更新时调用）
@@ -44,6 +83,9 @@ export function invalidateCache() {
   cachedSettings = null
   cachedFavorites = null
   cacheTimestamp = 0
+  settingsTimestamp = 0
+  cachedDataInFlight = null
+  settingsInFlight = null
 }
 
 interface GetEmojiDataMessage {
@@ -137,7 +179,7 @@ export async function handleGetEmojiSetting(
 ) {
   void _sendResponse
   try {
-    const settings = await storage.getSettings()
+    const settings = await getCachedSettings()
     if (settings && Object.prototype.hasOwnProperty.call(settings, key)) {
       _sendResponse({ success: true, data: { value: settings[key] } })
     } else {
@@ -162,7 +204,7 @@ export async function handleGetEmojiSettingsBatch(
 ) {
   void _sendResponse
   try {
-    const settings = await storage.getSettings()
+    const settings = await getCachedSettings()
     const result: Record<string, unknown> = {}
     for (const key of keys) {
       if (settings && Object.prototype.hasOwnProperty.call(settings, key)) {
@@ -229,7 +271,9 @@ export function setupStorageChangeListener() {
   if (chromeAPI && chromeAPI.storage && chromeAPI.storage.onChanged) {
     chromeAPI.storage.onChanged.addListener(
       (changes: { [key: string]: chrome.storage.StorageChange }, namespace: string) => {
-        console.log('Storage changed:', changes, namespace)
+        if (__ENABLE_LOGGING__) {
+          console.log('Storage changed:', Object.keys(changes), namespace)
+        }
 
         // 优化：当相关存储键变化时，立即失效缓存确保数据一致性
         if (
@@ -238,7 +282,9 @@ export function setupStorageChangeListener() {
           changes['favorites'] ||
           Object.keys(changes).some(key => key.startsWith(storage.STORAGE_KEYS.GROUP_PREFIX))
         ) {
-          console.log('[Background] Cache invalidated due to storage change')
+          if (__ENABLE_LOGGING__) {
+            console.log('[Background] Cache invalidated due to storage change')
+          }
           invalidateCache()
         }
       }
@@ -253,12 +299,23 @@ export function setupPeriodicCleanup() {
     return
   }
 
-  // 使用 chrome.alarms API 替代 setInterval
-  // 优点：在 MV3 中 Service Worker 休眠后仍能正常触发
-  chromeAPI.alarms.create(CLEANUP_ALARM_NAME, {
-    delayInMinutes: CLEANUP_INTERVAL_MINUTES,
-    periodInMinutes: CLEANUP_INTERVAL_MINUTES
-  })
+  // 使用 chrome.alarms API 替代 setInterval，避免每次 SW 唤醒重置周期
+  const ensureCleanupAlarm = () => {
+    chromeAPI.alarms.create(CLEANUP_ALARM_NAME, {
+      delayInMinutes: CLEANUP_INTERVAL_MINUTES,
+      periodInMinutes: CLEANUP_INTERVAL_MINUTES
+    })
+  }
+
+  if (typeof chromeAPI.alarms.get === 'function') {
+    void chromeAPI.alarms.get(CLEANUP_ALARM_NAME, (existing: chrome.alarms.Alarm | undefined) => {
+      if (!existing) {
+        ensureCleanupAlarm()
+      }
+    })
+  } else {
+    ensureCleanupAlarm()
+  }
 
   // 设置 alarm 监听器
   chromeAPI.alarms.onAlarm.addListener(async (alarm: chrome.alarms.Alarm) => {

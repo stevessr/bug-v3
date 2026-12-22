@@ -155,7 +155,26 @@ function getStorage(): Storage | null {
   return null
 }
 
+const memoryStorageCache = new Map<string, unknown>()
+let memoryStorageListenerBound = false
+
+function ensureMemoryStorageListener(): void {
+  if (memoryStorageListenerBound || typeof window === 'undefined') return
+  memoryStorageListenerBound = true
+  window.addEventListener('storage', event => {
+    if (event.key === null) {
+      memoryStorageCache.clear()
+    } else {
+      memoryStorageCache.delete(event.key)
+    }
+  })
+}
+
 function loadFromStorage<T>(key: string, defaultValue: T): T {
+  ensureMemoryStorageListener()
+  if (memoryStorageCache.has(key)) {
+    return memoryStorageCache.get(key) as T
+  }
   const storage = getStorage()
   if (!storage) return defaultValue
   try {
@@ -163,6 +182,7 @@ function loadFromStorage<T>(key: string, defaultValue: T): T {
     if (!raw) return defaultValue
     const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object') return defaultValue
+    memoryStorageCache.set(key, parsed)
     return parsed as T
   } catch {
     return defaultValue
@@ -170,6 +190,8 @@ function loadFromStorage<T>(key: string, defaultValue: T): T {
 }
 
 function saveToStorage<T>(key: string, data: T): void {
+  ensureMemoryStorageListener()
+  memoryStorageCache.set(key, data)
   const storage = getStorage()
   if (!storage) return
   try {
@@ -662,6 +684,51 @@ export function setRuntimeContext(
       ttl: options?.ttl,
       sessionId: options?.sessionId
     })
+  }
+
+  saveRuntimeContext(entries)
+}
+
+export function setRuntimeContextBatch(
+  updates: Array<{
+    key: string
+    value: string
+    type?: RuntimeContextEntry['type']
+    ttl?: number
+    sessionId?: string
+  }>,
+  replace = false
+): void {
+  if (updates.length === 0 && !replace) return
+  const entries = replace ? [] : [...loadRuntimeContext()]
+  const indexByKey = new Map<string, number>()
+  for (let i = 0; i < entries.length; i++) {
+    indexByKey.set(entries[i].key, i)
+  }
+  const now = Date.now()
+
+  for (const update of updates) {
+    const existingIndex = indexByKey.get(update.key)
+    if (existingIndex !== undefined) {
+      entries[existingIndex] = {
+        key: update.key,
+        value: update.value,
+        type: update.type ?? entries[existingIndex].type,
+        timestamp: now,
+        ttl: update.ttl,
+        sessionId: update.sessionId
+      }
+    } else {
+      indexByKey.set(update.key, entries.length)
+      entries.push({
+        key: update.key,
+        value: update.value,
+        type: update.type ?? 'variable',
+        timestamp: now,
+        ttl: update.ttl,
+        sessionId: update.sessionId
+      })
+    }
   }
 
   saveRuntimeContext(entries)

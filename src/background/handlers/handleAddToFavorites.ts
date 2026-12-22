@@ -52,18 +52,6 @@ async function addToFavorites(
           timestamp: Date.now()
         }
 
-        const tabs = await chromeAPI.tabs.query({})
-        for (const tab of tabs) {
-          try {
-            await chromeAPI.tabs.sendMessage(tab.id, {
-              type: 'FAVORITES_UPDATED',
-              payload
-            })
-          } catch (e) {
-            void e
-          }
-        }
-
         await chromeAPI.runtime.sendMessage({
           type: 'FAVORITES_UPDATED',
           payload

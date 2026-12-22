@@ -1,6 +1,8 @@
 import { defineComponent, h } from 'vue'
 import { ConfigProvider as AConfigProvider } from 'ant-design-vue'
 
+import '@/styles/antdOverrides.css'
+
 import DiscourseBrowser from './DiscourseBrowser.vue'
 
 export default defineComponent({

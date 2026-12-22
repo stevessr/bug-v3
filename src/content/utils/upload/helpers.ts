@@ -82,7 +82,10 @@ function createRangeAtEditorEnd(editor: HTMLElement): Range {
   return range
 }
 
-function readEditorTarget(editor: DiscourseEditorElement): EditorInsertionTarget {
+function readEditorTarget(
+  editor: DiscourseEditorElement,
+  computeOffset = true
+): EditorInsertionTarget {
   if (isStrictTextarea(editor)) {
     return {
       kind: 'textarea',
@@ -109,7 +112,9 @@ function readEditorTarget(editor: DiscourseEditorElement): EditorInsertionTarget
         ? previousRange.cloneRange()
         : createRangeAtEditorEnd(editor)
 
-  const anchorTextOffset = getEditorContentOffset(editor, range.startContainer, range.startOffset)
+  const anchorTextOffset = computeOffset
+    ? getEditorContentOffset(editor, range.startContainer, range.startOffset)
+    : null
   return {
     kind: 'prosemirror',
     element: editor,
@@ -119,6 +124,25 @@ function readEditorTarget(editor: DiscourseEditorElement): EditorInsertionTarget
     nextInsertionTextOffset: anchorTextOffset,
     hasInserted: false
   }
+}
+
+function hydrateEditorTargetOffset(target: EditorInsertionTarget): EditorInsertionTarget {
+  if (
+    target.kind === 'prosemirror' &&
+    target.anchorTextOffset === null &&
+    target.element.isConnected
+  ) {
+    const offset = getEditorContentOffset(
+      target.element,
+      target.range.startContainer,
+      target.range.startOffset
+    )
+    target.anchorTextOffset = offset
+    if (target.nextInsertionTextOffset === null) {
+      target.nextInsertionTextOffset = offset
+    }
+  }
+  return target
 }
 
 function cloneEditorTarget(target: EditorInsertionTarget): EditorInsertionTarget {
@@ -240,9 +264,11 @@ function stabilizeEditorCaret(
   })
 }
 
-function rememberEditor(editor: DiscourseEditorElement): void {
-  if (!isEditorUsable(editor)) return
-  lastFocusedEditor = readEditorTarget(editor)
+function rememberEditor(editor: DiscourseEditorElement, eager = false): void {
+  if (!editor.isConnected || !isStrictEditor(editor)) return
+  if (isStrictTextarea(editor) && (editor.disabled || editor.readOnly)) return
+  if (eager && !isEditorUsable(editor)) return
+  lastFocusedEditor = readEditorTarget(editor, eager)
 }
 
 function handleTrackedEditorEvent(event: Event): void {
@@ -309,10 +335,10 @@ export function captureEditorInsertionTarget(): EditorInsertionTarget | null {
   startEditorFocusTracking()
 
   const activeEditor = resolveStrictEditor(document.activeElement)
-  if (activeEditor) rememberEditor(activeEditor)
+  if (activeEditor) rememberEditor(activeEditor, true)
 
   if (lastFocusedEditor && isEditorUsable(lastFocusedEditor.element)) {
-    return cloneEditorTarget(lastFocusedEditor)
+    return cloneEditorTarget(hydrateEditorTargetOffset(lastFocusedEditor))
   }
   lastFocusedEditor = null
 
@@ -323,8 +349,8 @@ export function captureEditorInsertionTarget(): EditorInsertionTarget | null {
 
   if (candidates.length !== 1) return null
 
-  rememberEditor(candidates[0])
-  return lastFocusedEditor ? cloneEditorTarget(lastFocusedEditor) : null
+  rememberEditor(candidates[0], true)
+  return lastFocusedEditor ? cloneEditorTarget(hydrateEditorTargetOffset(lastFocusedEditor)) : null
 }
 
 /**

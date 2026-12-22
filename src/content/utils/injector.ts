@@ -132,6 +132,11 @@ function closeMobilePicker(onComplete?: () => void) {
   }
 
   animateExit(pickerToClose, 'modal', () => {
+    try {
+      ;(pickerToClose as HTMLElement & { __cleanup?: () => void }).__cleanup?.()
+    } catch {
+      /* ignore cleanup errors */
+    }
     isAnimating = false
     onComplete?.()
   })

@@ -9,6 +9,23 @@ export function usePopup(options?: { manageUrl?: boolean }) {
   const localScale = ref(100)
   const showCopyToast = ref(false)
   const manageUrl = options?.manageUrl ?? true
+  let copyToastTimer: ReturnType<typeof setTimeout> | null = null
+
+  const triggerCopyToast = () => {
+    showCopyToast.value = true
+    if (copyToastTimer) clearTimeout(copyToastTimer)
+    copyToastTimer = setTimeout(() => {
+      showCopyToast.value = false
+      copyToastTimer = null
+    }, 2000)
+  }
+
+  onUnmounted(() => {
+    if (copyToastTimer) {
+      clearTimeout(copyToastTimer)
+      copyToastTimer = null
+    }
+  })
 
   onMounted(async () => {
     // CRITICAL: Enable read-only mode BEFORE loading data
@@ -18,17 +35,14 @@ export function usePopup(options?: { manageUrl?: boolean }) {
 
     await emojiStore.loadData()
     localScale.value = emojiStore.settings.imageScale
-  })
 
-  // After loading data, sync selection with URL or settings
-  onMounted(() => {
+    // After loading data, sync selection with URL or settings
     if (!manageUrl) return
     try {
       const params = new URLSearchParams(window.location.search)
       const tabParam = params.get('tab') || params.get('tabs')
 
       if (tabParam) {
-        // try find group by name or id
         const found = emojiStore.groups.find(
           g => g.id === tabParam || g.name === decodeURIComponent(tabParam)
         )
@@ -36,7 +50,6 @@ export function usePopup(options?: { manageUrl?: boolean }) {
           emojiStore.activeGroupId = found.id
         }
       } else {
-        // no tab param, if settings has defaultGroup then reflect it into URL
         const defaultGroupId = emojiStore.settings.defaultGroup
         const defaultGroup = emojiStore.groups.find(g => g.id === defaultGroupId)
         if (defaultGroup && defaultGroup.name) {
@@ -44,7 +57,7 @@ export function usePopup(options?: { manageUrl?: boolean }) {
           window.history.replaceState({}, '', window.location.pathname + qs)
         }
       }
-    } catch (e) {
+    } catch {
       // ignore
     }
   })
@@ -102,11 +115,7 @@ export function usePopup(options?: { manageUrl?: boolean }) {
       navigator.clipboard
         .writeText(customText)
         .then(() => {
-          // 显示复制成功提示，不关闭弹窗
-          showCopyToast.value = true
-          setTimeout(() => {
-            showCopyToast.value = false
-          }, 2000)
+          triggerCopyToast()
         })
         .catch(() => {
           const chromeApi = (window as any).chrome
@@ -118,10 +127,7 @@ export function usePopup(options?: { manageUrl?: boolean }) {
                   emoji: emoji,
                   customOutput: customText
                 })
-                showCopyToast.value = true
-                setTimeout(() => {
-                  showCopyToast.value = false
-                }, 2000)
+                triggerCopyToast()
               }
             })
           }
@@ -149,11 +155,7 @@ export function usePopup(options?: { manageUrl?: boolean }) {
     navigator.clipboard
       .writeText(emojiMarkdown)
       .then(() => {
-        // 显示复制成功提示，不关闭弹窗
-        showCopyToast.value = true
-        setTimeout(() => {
-          showCopyToast.value = false
-        }, 2000)
+        triggerCopyToast()
       })
       .catch(() => {
         const chromeApi = (window as any).chrome
@@ -165,10 +167,7 @@ export function usePopup(options?: { manageUrl?: boolean }) {
                 emoji: emoji,
                 scale: scale
               })
-              showCopyToast.value = true
-              setTimeout(() => {
-                showCopyToast.value = false
-              }, 2000)
+              triggerCopyToast()
             }
           })
         }

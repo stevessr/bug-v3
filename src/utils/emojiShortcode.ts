@@ -1299,6 +1299,8 @@ const SHORTCODE_TO_EMOJI: Record<string, string> = {
   zzz: '\u{1F4A4}'
 }
 
+let cachedAllShortcodes: string[] | null = null
+
 /**
  * Convert emoji shortcode to Unicode character
  * @param shortcode The emoji shortcode (e.g., 'smile', 'heart')
@@ -1307,7 +1309,9 @@ const SHORTCODE_TO_EMOJI: Record<string, string> = {
 export function shortcodeToEmoji(shortcode: string): string | null {
   // Normalize shortcode: remove colons and convert to lowercase
   const normalized = shortcode.replace(/^:|:$/g, '').toLowerCase().replace(/-/g, '_')
-  return SHORTCODE_TO_EMOJI[normalized] ?? null
+  return Object.prototype.hasOwnProperty.call(SHORTCODE_TO_EMOJI, normalized)
+    ? SHORTCODE_TO_EMOJI[normalized]
+    : null
 }
 
 /**
@@ -1324,5 +1328,8 @@ export function hasEmojiMapping(shortcode: string): boolean {
  * @returns Array of all supported shortcodes
  */
 export function getAllShortcodes(): string[] {
-  return Object.keys(SHORTCODE_TO_EMOJI)
+  if (!cachedAllShortcodes) {
+    cachedAllShortcodes = Object.keys(SHORTCODE_TO_EMOJI)
+  }
+  return cachedAllShortcodes
 }

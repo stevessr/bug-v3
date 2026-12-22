@@ -64,12 +64,18 @@ const localStorageGet = <T = unknown>(key: string): T | null => {
     const parsed: unknown = JSON.parse(raw)
     const value = decodeStorageValue(key, parsed)
     if (isCompactStorageKey(key)) {
-      const upgraded = JSON.stringify(encodeStorageValue(key, value))
-      if (upgraded !== raw) {
-        try {
-          localStorage.setItem(key, upgraded)
-        } catch (error) {
-          log.warn('Group storage upgrade failed; preserving original value', key, error)
+      const isLegacyWrapper = parsed && typeof parsed === 'object' && 'data' in parsed
+      const isLegacyEg1 = typeof parsed === 'string' && parsed.startsWith('eg1:')
+      const shouldUpgrade =
+        !isBr2CompactValue(parsed) && (isLegacyWrapper || isLegacyEg1 || raw.length >= 256)
+      if (shouldUpgrade) {
+        const upgraded = JSON.stringify(encodeStorageValue(key, value))
+        if (upgraded !== raw) {
+          try {
+            localStorage.setItem(key, upgraded)
+          } catch (error) {
+            log.warn('Group storage upgrade failed; preserving original value', key, error)
+          }
         }
       }
     }
@@ -154,11 +160,15 @@ const upgradeGroupSnapshots = async (
   const candidates: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(snapshots)) {
     if (!isCompactStorageKey(key) || value == null) continue
-    // 已是 br2 紧凑格式（收藏分组除外，其仍由 getAllEmojiGroups 处理引用迁移）或短字符串，跳过无意义的解压+重压
-    if (isBr2CompactValue(value) && key !== 'emojiGroup_favorites') continue
-    if (typeof value === 'string' && !value.startsWith('eg1:') && value.length < 128) continue
+    // 已是 br2 紧凑格式（含 favorites，其引用迁移由 getAllEmojiGroups 处理）直接跳过
+    if (isBr2CompactValue(value)) continue
+    if (typeof value === 'string' && !value.startsWith('eg1:') && value.length < 256) continue
+    const isLegacyWrapper = typeof value === 'object' && 'data' in value
+    const isLegacyEg1 = typeof value === 'string' && value.startsWith('eg1:')
+    const rawJson = isLegacyWrapper || isLegacyEg1 ? null : JSON.stringify(value)
+    if (rawJson !== null && rawJson.length < 256) continue
     const upgraded = encodeStorageValue(key, value)
-    if (JSON.stringify(upgraded) !== JSON.stringify(value)) candidates[key] = upgraded
+    if (JSON.stringify(upgraded) !== (rawJson ?? JSON.stringify(value))) candidates[key] = upgraded
   }
   if (!Object.keys(candidates).length) return
   try {
@@ -244,7 +254,16 @@ async function writeStorageItems(
   const timestamp = Date.now()
   const storedItems: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(items)) {
-    storedItems[key] = encodeStorageValue(key, ensureSerializable(value), timestamp)
+    if (isCompactStorageKey(key)) {
+      try {
+        const encoded = encodeStorageValue(key, value, timestamp)
+        storedItems[key] = encoded === value ? ensureSerializable(value) : encoded
+      } catch {
+        storedItems[key] = encodeStorageValue(key, ensureSerializable(value), timestamp)
+      }
+    } else {
+      storedItems[key] = encodeStorageValue(key, ensureSerializable(value), timestamp)
+    }
   }
   if (api?.storage?.local) {
     await writeExtensionValues(api, storedItems, restoringId)
@@ -464,16 +483,42 @@ async function getArchiveDb(): Promise<IDBDatabase> {
 // Storage Health Check
 // ========================================
 
+let cachedDurableArchivedIds: string[] | null = null
+let archivedIdsListenerRegistered = false
+
+function invalidateArchivedIdsCache(): void {
+  cachedDurableArchivedIds = null
+}
+
+function ensureArchivedIdsListener(): void {
+  if (archivedIdsListenerRegistered) return
+  const api = getChromeAPI()
+  if (api?.storage?.onChanged) {
+    archivedIdsListenerRegistered = true
+    api.storage.onChanged.addListener(changes => {
+      if (changes[STORAGE_KEYS.ARCHIVED_GROUPS]) {
+        invalidateArchivedIdsCache()
+      }
+    })
+  }
+}
+
 // Query keys only: saves should not deserialize all potentially large archived packs.
 async function getDurableArchivedGroupIds(): Promise<string[]> {
+  ensureArchivedIdsListener()
+  if (cachedDurableArchivedIds !== null) {
+    return cachedDurableArchivedIds
+  }
   const db = await getArchiveDb()
-  return new Promise((resolve, reject) => {
+  const ids = await new Promise<string[]>((resolve, reject) => {
     const transaction = db.transaction([ARCHIVE_STORE_NAME], 'readonly')
     const request = transaction.objectStore(ARCHIVE_STORE_NAME).getAllKeys()
     request.onsuccess = () =>
       resolve(request.result.filter((id): id is string => typeof id === 'string'))
     request.onerror = () => reject(request.error || new Error('Failed to read archive IDs'))
   })
+  cachedDurableArchivedIds = ids
+  return ids
 }
 
 /**
@@ -882,6 +927,7 @@ export async function archiveGroup(group: EmojiGroup): Promise<void> {
     await mutateArchive(store => {
       store.put(ensureSerializable(group))
     })
+    invalidateArchivedIdsCache()
     await cleanupArchivedGroupStorageUnlocked()
   })
 }
@@ -909,6 +955,7 @@ export async function unarchiveGroup(groupId: string): Promise<EmojiGroup | null
     await mutateArchive(store => {
       store.delete(groupId)
     })
+    invalidateArchivedIdsCache()
     return group
   })
 }
@@ -973,6 +1020,7 @@ export async function deleteArchivedGroup(groupId: string): Promise<void> {
     await mutateArchive(store => {
       store.delete(groupId)
     })
+    invalidateArchivedIdsCache()
     await writeStorageItems({
       [STORAGE_KEYS.ARCHIVED_GROUPS]: (
         (await storageGet<string[]>(STORAGE_KEYS.ARCHIVED_GROUPS, false)) ?? []
