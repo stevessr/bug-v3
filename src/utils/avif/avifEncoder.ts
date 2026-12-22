@@ -5,16 +5,44 @@ import {
   type AvifEncodeOptions
 } from './avifCore'
 
+import { decompressBrotli, hasWasmMagic } from '@/utils/storage/brotliRuntime'
+
 export { stripAlphaChannel, type AvifEncodeOptions }
 
-const AVIF_WASM_GZ_PATH = 'assets/avif_enc.wasm.gz'
+const AVIF_WASM_BR_PATH = 'assets/avif_enc.wasm.br'
 
-const resolveAvifWasmGzUrl = (): string => {
+const resolveAvifWasmBrUrl = (): string => {
   const getURL = typeof chrome !== 'undefined' ? chrome.runtime?.getURL : undefined
   if (typeof getURL === 'function') {
-    return getURL(AVIF_WASM_GZ_PATH)
+    return getURL(AVIF_WASM_BR_PATH)
   }
-  return new URL(AVIF_WASM_GZ_PATH, new URL(/* @vite-ignore */ '../', import.meta.url)).href
+  return new URL(AVIF_WASM_BR_PATH, new URL(/* @vite-ignore */ '../', import.meta.url)).href
+}
+
+let cachedWasmBinaryPromise: Promise<ArrayBuffer | undefined> | null = null
+
+function resolveAvifWasmBinary(): Promise<ArrayBuffer | undefined> {
+  if (!cachedWasmBinaryPromise) {
+    cachedWasmBinaryPromise = (async () => {
+      try {
+        const response = await fetch(resolveAvifWasmBrUrl())
+        if (!response.ok) return undefined
+        const rawBuffer = await response.arrayBuffer()
+        if (hasWasmMagic(rawBuffer)) return rawBuffer
+        const decompressed = await decompressBrotli(new Uint8Array(rawBuffer))
+        const buffer =
+          decompressed.byteOffset === 0 &&
+          decompressed.byteLength === decompressed.buffer.byteLength
+            ? (decompressed.buffer as ArrayBuffer)
+            : new Uint8Array(decompressed).buffer
+        return hasWasmMagic(buffer) ? buffer : undefined
+      } catch {
+        // Fall back to default uncompressed avif_enc.wasm in dev/watch builds.
+        return undefined
+      }
+    })()
+  }
+  return cachedWasmBinaryPromise
 }
 
 interface PendingJob {
@@ -24,6 +52,7 @@ interface PendingJob {
 
 let avifWorker: Worker | null = null
 let workerDisabled = false
+let workerInitialized = false
 let nextJobId = 1
 const pendingJobs = new Map<number, PendingJob>()
 
@@ -36,6 +65,7 @@ function resetAvifWorker(reason?: unknown) {
     }
     avifWorker = null
   }
+  workerInitialized = false
 
   const err =
     reason instanceof Error ? reason : new Error(String(reason || 'AVIF worker terminated'))
@@ -123,18 +153,26 @@ function postWorkerJob(
 }
 
 export async function ensureAvifEncoderReady(): Promise<void> {
-  const wasmGzUrl = resolveAvifWasmGzUrl()
+  const wasmBinary = await resolveAvifWasmBinary()
   const worker = getOrCreateAvifWorker()
   if (worker) {
     try {
-      await postWorkerJob(worker, { type: 'init', wasmGzUrl })
+      if (!workerInitialized) {
+        const wasmCopy = wasmBinary?.slice(0)
+        await postWorkerJob(
+          worker,
+          { type: 'init', wasmBinary: wasmCopy },
+          wasmCopy ? [wasmCopy] : []
+        )
+        workerInitialized = true
+      }
       return
     } catch {
       workerDisabled = true
       resetAvifWorker()
     }
   }
-  await ensureLocalAvifEncoderReady(wasmGzUrl)
+  await ensureLocalAvifEncoderReady(wasmBinary)
 }
 
 export async function encodeAvif(
@@ -143,7 +181,7 @@ export async function encodeAvif(
   signal?: AbortSignal
 ): Promise<ArrayBuffer> {
   signal?.throwIfAborted()
-  const wasmGzUrl = resolveAvifWasmGzUrl()
+  const wasmBinary = await resolveAvifWasmBinary()
   const worker = getOrCreateAvifWorker()
   if (worker) {
     // Copy pixel bytes into an owned ArrayBuffer so transferring does not detach caller's ImageData.
@@ -151,20 +189,24 @@ export async function encodeAvif(
       data.data.byteOffset === 0 && data.data.byteLength === data.data.buffer.byteLength
         ? data.data.buffer.slice(0)
         : new Uint8Array(data.data).buffer
+    const needsWasm = !workerInitialized
+    const wasmCopy = needsWasm ? wasmBinary?.slice(0) : undefined
+    const transfer: Transferable[] = wasmCopy ? [ownedBuffer, wasmCopy] : [ownedBuffer]
     try {
       const encoded = await postWorkerJob(
         worker,
         {
           type: 'encode',
-          wasmGzUrl,
+          wasmBinary: wasmCopy,
           width: data.width,
           height: data.height,
           buffer: ownedBuffer,
           options
         },
-        [ownedBuffer],
+        transfer,
         signal
       )
+      if (needsWasm) workerInitialized = true
       if (encoded) return encoded
     } catch (error) {
       if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
@@ -175,5 +217,5 @@ export async function encodeAvif(
     }
   }
 
-  return encodeAvifInThread(data, wasmGzUrl, options)
+  return encodeAvifInThread(data, wasmBinary, options)
 }

@@ -505,4 +505,17 @@ body.sidebar-mode {
   .shadow-md3 {
     box-shadow: 0 1px 3px 1px var(--md3-shadow);
   }
+
+  /* KaTeX 原生 MathML 公式排版 */
+  .katex math[display='block'] {
+    display: block;
+    margin: 0.75em auto;
+    overflow-x: auto;
+    max-width: 100%;
+    text-align: center;
+  }
+
+  .katex math {
+    font-size: 1.05em;
+  }
 }

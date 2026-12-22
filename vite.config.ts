@@ -45,7 +45,6 @@ const ANTD_NAMED_IMPORT_RE = /import\s*\{([^}]*)\}\s*from\s*['"]ant-design-vue['
 const ANTD_IMPORT_SOURCE_RE = /from\s*['"]ant-design-vue['"]/
 const NAMED_IMPORT_PREFIX_RE = /import\s*\{/
 const SUPPORTED_TRANSFORM_FILE_RE = /\.(vue|[cm]?[jt]sx?)(\?.*)?$/
-const KATEX_FALLBACK_FONT_RE = /^assets\/KaTeX_.*\.(woff|ttf)$/
 
 type ParsedNamedImport = {
   imported: string
@@ -155,30 +154,6 @@ function createAntDesignVueOnDemandPlugin(): Plugin {
         return {
           code: transformed,
           map: null
-        }
-      }
-    }
-  }
-}
-
-function createPruneKatexFallbackFontsPlugin(): Plugin {
-  const KATEX_CSS_ID_RE = /katex(?:\.min)?\.css(?:\?.*)?$/
-  const KATEX_FALLBACK_URL_RE =
-    /,url\((?:['"])?fonts\/KaTeX_[^)]+\.(?:woff|ttf)(?:['"])?\)\s*format\(["'](?:woff|truetype)["']\)/g
-
-  return {
-    name: 'prune-katex-fallback-fonts',
-    apply: 'build',
-    enforce: 'pre',
-    transform(code, id) {
-      if (!KATEX_CSS_ID_RE.test(id)) return null
-      const next = code.replace(KATEX_FALLBACK_URL_RE, '')
-      return next === code ? null : { code: next, map: null }
-    },
-    generateBundle(_, bundle) {
-      for (const fileName of Object.keys(bundle)) {
-        if (KATEX_FALLBACK_FONT_RE.test(fileName)) {
-          delete bundle[fileName]
         }
       }
     }
@@ -464,7 +439,6 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       createAntDesignVueOnDemandPlugin(),
-      createPruneKatexFallbackFontsPlugin(),
       createPruneFontAwesomeCssPlugin(),
       createAvifMtStubPlugin(),
       createServiceWorkerSafePreloadPlugin(),

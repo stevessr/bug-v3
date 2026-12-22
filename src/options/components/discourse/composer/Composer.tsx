@@ -38,7 +38,6 @@ import {
 import { WysiwygEditor } from '@/components/editor/wysiwyg'
 import { serializeWysiwygDiscourseDrafts } from '@/components/editor/wysiwyg/discourseDrafts'
 
-import 'katex/dist/katex.min.css'
 import '../css/Composer.css'
 import '../css/highlight.css'
 
@@ -383,6 +382,7 @@ export default defineComponent({
         if (!item) return ''
         return katex.renderToString(item.tex, {
           displayMode: kind === 'BLOCK',
+          output: 'mathml',
           throwOnError: false
         })
       })

@@ -203,8 +203,8 @@ const katexReadyVersion = ref(0)
 
 const ensureKatexLoaded = () => {
   if (katexModule || katexLoadPromise) return
-  katexLoadPromise = Promise.all([import('katex'), import('katex/dist/katex.min.css')])
-    .then(([mod]) => {
+  katexLoadPromise = import('katex')
+    .then(mod => {
       katexModule = mod.default
       markdownRenderCache.clear()
       katexReadyVersion.value++
@@ -250,6 +250,7 @@ const renderMarkdown = (input: string) => {
       }
       return katexModule.renderToString(item.tex, {
         displayMode: kind === 'BLOCK',
+        output: 'mathml',
         throwOnError: false
       })
     })

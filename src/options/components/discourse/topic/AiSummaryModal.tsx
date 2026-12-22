@@ -4,7 +4,6 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import katex from 'katex'
 
-import 'katex/dist/katex.min.css'
 import '../css/Composer.css'
 
 marked.setOptions({ breaks: true, gfm: true })
@@ -52,6 +51,7 @@ export default defineComponent({
         if (!item) return ''
         return katex.renderToString(item.tex, {
           displayMode: kind === 'BLOCK',
+          output: 'mathml',
           throwOnError: false
         })
       })

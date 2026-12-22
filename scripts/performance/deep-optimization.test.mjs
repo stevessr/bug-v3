@@ -3,7 +3,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { deflateRawSync } from 'node:zlib'
+import {
+  brotliCompressSync,
+  brotliDecompressSync,
+  constants as zlibConstants,
+  deflateRawSync
+} from 'node:zlib'
 import ts from 'typescript'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -116,16 +121,33 @@ test('dist CSS, fonts, highlight.js, and fflate chunks meet deep-optimization ta
     .filter(name => fs.readFileSync(path.join(assetsDir, name), 'utf8').includes('KaTeX_AMS'))
   assert.equal(
     cssFilesWithKatex.length,
-    1,
-    `Expected exactly 1 CSS file with KaTeX_AMS, got: ${cssFilesWithKatex.join(', ')}`
+    0,
+    `Unexpected KaTeX CSS emitted: ${cssFilesWithKatex.join(', ')}`
   )
 
-  const katexCssPath = path.join(assetsDir, 'vendor-katex.css')
-  if (fs.existsSync(katexCssPath)) {
-    const katexCss = fs.readFileSync(katexCssPath, 'utf8')
-    assert.doesNotMatch(katexCss, /\.woff\)/)
-    assert.doesNotMatch(katexCss, /\.ttf\)/)
+  const katexFonts = fs.readdirSync(assetsDir).filter(name => /^KaTeX_.*\.(woff2?|ttf)$/.test(name))
+  assert.deepEqual(katexFonts, [], `Unexpected KaTeX font files emitted: ${katexFonts.join(', ')}`)
+  assert.equal(fs.existsSync(path.join(assetsDir, 'vendor-katex.css')), false)
+
+  // Brotli-compressed WASM assets + gzip-compressed brotli bootstrapper.
+  assert.ok(fs.existsSync(path.join(assetsDir, 'ffmpeg-core.wasm.br')))
+  assert.ok(fs.existsSync(path.join(assetsDir, 'avif_enc.wasm.br')))
+  assert.ok(fs.existsSync(path.join(assetsDir, 'brotli_wasm_bg.wasm.gz')))
+  assert.equal(fs.existsSync(path.join(assetsDir, 'ffmpeg-core.wasm.gz')), false)
+  assert.equal(fs.existsSync(path.join(assetsDir, 'avif_enc.wasm.gz')), false)
+
+  // Minified _locales messages.json files.
+  let localesTotal = 0
+  for (const locale of ['en', 'zh_CN']) {
+    const filePath = path.join(distDir, '_locales', locale, 'messages.json')
+    assert.ok(fs.existsSync(filePath), `Missing ${filePath}`)
+    const raw = fs.readFileSync(filePath, 'utf8')
+    localesTotal += Buffer.byteLength(raw, 'utf8')
+    assert.doesNotMatch(raw, /"description"\s*:/)
+    const parsed = JSON.parse(raw)
+    assert.ok(Object.keys(parsed).length > 50)
   }
+  assert.ok(localesTotal < 100 * 1024, `dist/_locales too large: ${localesTotal} bytes`)
 
   const vendorHighlightPath = path.join(distDir, 'js', 'vendor-highlight.js')
   assert.ok(fs.existsSync(vendorHighlightPath), 'dist/js/vendor-highlight.js should exist')
@@ -140,4 +162,38 @@ test('dist CSS, fonts, highlight.js, and fflate chunks meet deep-optimization ta
     false,
     'Old fflate chunk dist/js/browser2.js should not exist'
   )
+})
+
+test('KaTeX uses native MathML without CSS imports and legacy unused CSS is removed', () => {
+  const legacyCss = path.join(
+    repoRoot,
+    'src/options/components/discourse/linux.do/common_25b41dadd66e3b53bfd4a1d524b95f32d910daa5.css'
+  )
+  assert.equal(fs.existsSync(legacyCss), false, 'Unused legacy linux.do CSS should be removed')
+
+  const katexFiles = [
+    'src/components/editor/wysiwyg/WysiwygEditor.tsx',
+    'src/options/components/discourse/bbcode/renderDiscourse.ts',
+    'src/options/components/discourse/composer/Composer.tsx',
+    'src/options/components/discourse/topic/AiSummaryModal.tsx',
+    'src/sidebar/Agent.vue'
+  ]
+  for (const rel of katexFiles) {
+    const src = read(rel)
+    assert.doesNotMatch(src, /katex\/dist\/katex\.min\.css/, `${rel} must not import katex CSS`)
+    assert.match(src, /output:\s*['"]mathml['"]/, `${rel} must render KaTeX as MathML`)
+  }
+})
+
+test('Brotli-9 round-trips WASM magic header payload cleanly', () => {
+  const fakeWasm = Buffer.concat([
+    Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
+    Buffer.alloc(4096, 0x42)
+  ])
+  const compressed = brotliCompressSync(fakeWasm, {
+    params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 9 }
+  })
+  const restored = brotliDecompressSync(compressed)
+  assert.deepEqual(restored, fakeWasm)
+  assert.ok(compressed.length < fakeWasm.length)
 })

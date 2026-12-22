@@ -7,18 +7,14 @@ const blobToUint8Array = async (blob: Blob): Promise<Uint8Array> =>
   new Uint8Array(await blob.arrayBuffer())
 
 import { encodeAvif } from './avifEncoder'
-// 包体积优化：构建脚本（scripts/build.js）把 ~31MB 的 ffmpeg-core.wasm 预压缩为
-// ffmpeg-core.wasm.gz（gzip -9 后约 10MB）。运行时用 DecompressionStream 解压成
-// Blob URL 再交给 ffmpeg——全本地解压、离线可用，行为不变。
-// dev server / watch 构建下 gz 不存在，回退到 ?url 直出的未压缩 wasm。
-const FFMPEG_WASM_GZ_PATH = 'assets/ffmpeg-core.wasm.gz'
-const FFMPEG_LOAD_TIMEOUT_MS = 60000
 
-const hasWasmMagic = (buffer: ArrayBuffer): boolean => {
-  if (buffer.byteLength < 8) return false
-  const bytes = new Uint8Array(buffer, 0, 4)
-  return bytes[0] === 0x00 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d
-}
+import { decompressBrotli, hasWasmMagic } from '@/utils/storage/brotliRuntime'
+// 包体积优化：构建脚本（scripts/build.js）把 ~31MB 的 ffmpeg-core.wasm 预压缩为
+// ffmpeg-core.wasm.br（Brotli -9 后约 8MB）。运行时复用已内置的 brotli-wasm 解压成
+// Blob URL 再交给 ffmpeg——全本地解压、离线可用，行为不变。
+// dev server / watch 构建下 .br 不存在，回退到 ?url 直出的未压缩 wasm。
+const FFMPEG_WASM_BR_PATH = 'assets/ffmpeg-core.wasm.br'
+const FFMPEG_LOAD_TIMEOUT_MS = 60000
 
 const isWorkerCompromisedError = (error: unknown): boolean => {
   if (error instanceof DOMException && error.name === 'AbortError') return true
@@ -34,26 +30,29 @@ const isWorkerCompromisedError = (error: unknown): boolean => {
 
 const resolveWasmUrl = async (): Promise<string> => {
   try {
-    if (typeof DecompressionStream !== 'function') {
-      return wasmURL
-    }
     // 扩展上下文（options 页）提供 chrome.runtime.getURL；
-    // 非扩展环境（如构建产物 HTTP 测试）尝试同源 .wasm.gz，不存在则回退未压缩 wasm
+    // 非扩展环境（如构建产物 HTTP 测试）尝试同源 .wasm.br，不存在则回退未压缩 wasm
     const getURL = typeof chrome !== 'undefined' ? chrome.runtime?.getURL : undefined
-    const gzUrl = typeof getURL === 'function' ? getURL(FFMPEG_WASM_GZ_PATH) : `${wasmURL}.gz`
-    const response = await fetch(gzUrl)
-    if (!response.ok || !response.body) {
+    const brUrl = typeof getURL === 'function' ? getURL(FFMPEG_WASM_BR_PATH) : `${wasmURL}.br`
+    const response = await fetch(brUrl)
+    if (!response.ok) {
       return wasmURL
     }
-    const buffer = await new Response(
-      response.body.pipeThrough(new DecompressionStream('gzip'))
-    ).arrayBuffer()
+    const rawBuffer = await response.arrayBuffer()
+    if (hasWasmMagic(rawBuffer)) {
+      return URL.createObjectURL(new Blob([rawBuffer], { type: 'application/wasm' }))
+    }
+    const decompressed = await decompressBrotli(new Uint8Array(rawBuffer))
+    const buffer =
+      decompressed.byteOffset === 0 && decompressed.byteLength === decompressed.buffer.byteLength
+        ? (decompressed.buffer as ArrayBuffer)
+        : new Uint8Array(decompressed).buffer
     if (!hasWasmMagic(buffer)) {
       return wasmURL
     }
     return URL.createObjectURL(new Blob([buffer], { type: 'application/wasm' }))
   } catch {
-    // gz 缺失或解压 API 不可用：回退到未压缩 wasm URL
+    // .br 缺失或解压失败：回退到未压缩 wasm URL
     return wasmURL
   }
 }

@@ -213,16 +213,16 @@ function scanSourceInvariants(rootDir) {
     path.join(rootDir, 'src/utils/avif/localAvifService.ts'),
     'utf8'
   )
-  const usesGzipDistribution = localAvifService.includes('ffmpeg-core.wasm.gz')
-  const decompressesAtRuntime = localAvifService.includes('DecompressionStream')
+  const usesBrotliDistribution = localAvifService.includes('ffmpeg-core.wasm.br')
+  const decompressesAtRuntime = localAvifService.includes('decompressBrotli')
   checks.push({
     id: 'source.ffmpeg-wasm-runtime-decompression',
-    passed: usesGzipDistribution && decompressesAtRuntime,
-    actual: { usesGzipDistribution, decompressesAtRuntime },
+    passed: usesBrotliDistribution && decompressesAtRuntime,
+    actual: { usesBrotliDistribution, decompressesAtRuntime },
     message:
-      usesGzipDistribution && decompressesAtRuntime
-        ? 'ffmpeg core wasm is decompressed at runtime from the gzip artifact.'
-        : 'ffmpeg core wasm must be resolved from the gzip artifact via DecompressionStream at runtime.'
+      usesBrotliDistribution && decompressesAtRuntime
+        ? 'ffmpeg core wasm is decompressed at runtime from the brotli artifact.'
+        : 'ffmpeg core wasm must be resolved from the brotli artifact via decompressBrotli at runtime.'
   })
 
   return checks
@@ -317,19 +317,19 @@ export function auditExtension({
         : `${duplicateAssets.length} duplicated large asset group(s) found.`
   })
 
-  // ffmpeg core wasm 必须以 gzip 分发（构建脚本压缩，运行时解压）；
+  // ffmpeg core wasm 必须以 brotli 分发（构建脚本压缩，运行时复用 brotli-wasm 解压）；
   // 未压缩的 ~31MB wasm 回到包里会直接吃掉一半包体积预算
   const ffmpegWasmPath = path.join(distDir, 'assets', 'ffmpeg-core.wasm')
   const rawWasmShipped = fs.existsSync(ffmpegWasmPath)
-  const gzWasmShipped = fs.existsSync(`${ffmpegWasmPath}.gz`)
+  const brWasmShipped = fs.existsSync(`${ffmpegWasmPath}.br`)
   checks.push({
     id: 'dist.ffmpeg-wasm-compressed',
     passed: !rawWasmShipped,
-    actual: { rawWasmShipped, gzWasmShipped },
+    actual: { rawWasmShipped, brWasmShipped },
     message: rawWasmShipped
-      ? 'ffmpeg-core.wasm is shipped uncompressed (~31MB); the build must emit only the gzip artifact.'
-      : gzWasmShipped
-        ? 'ffmpeg core wasm is distributed gzip-compressed and decompressed at runtime.'
+      ? 'ffmpeg-core.wasm is shipped uncompressed (~31MB); the build must emit only the brotli artifact.'
+      : brWasmShipped
+        ? 'ffmpeg core wasm is distributed brotli-compressed and decompressed at runtime.'
         : 'ffmpeg core wasm is not bundled.'
   })
 
@@ -346,15 +346,15 @@ export function auditExtension({
 
   const avifEncWasmPath = path.join(distDir, 'assets', 'avif_enc.wasm')
   const rawAvifWasmShipped = fs.existsSync(avifEncWasmPath)
-  const gzAvifWasmShipped = fs.existsSync(`${avifEncWasmPath}.gz`)
+  const brAvifWasmShipped = fs.existsSync(`${avifEncWasmPath}.br`)
   checks.push({
     id: 'dist.avif-wasm-compressed',
     passed: !rawAvifWasmShipped,
-    actual: { rawAvifWasmShipped, gzAvifWasmShipped },
+    actual: { rawAvifWasmShipped, brAvifWasmShipped },
     message: rawAvifWasmShipped
-      ? 'avif_enc.wasm is shipped uncompressed; the build must emit only the gzip artifact.'
-      : gzAvifWasmShipped
-        ? 'avif_enc.wasm is distributed gzip-compressed and decompressed at runtime.'
+      ? 'avif_enc.wasm is shipped uncompressed; the build must emit only the brotli artifact.'
+      : brAvifWasmShipped
+        ? 'avif_enc.wasm is distributed brotli-compressed and decompressed at runtime.'
         : 'avif_enc.wasm is not bundled.'
   })
 

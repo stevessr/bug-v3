@@ -8,6 +8,7 @@ import { promisify } from 'util'
 import zlib from 'zlib'
 
 const gzipAsync = promisify(zlib.gzip)
+const brotliCompressAsync = promisify(zlib.brotliCompress)
 
 // 定义环境变量配置
 const configs = {
@@ -158,8 +159,12 @@ function resolveViteCli() {
 // 自动回退到未压缩 wasm，行为一致。
 async function compressWasmAssets() {
   const assetsDir = path.resolve(process.cwd(), 'dist', 'assets')
-  const cacheDir = path.resolve(process.cwd(), 'node_modules', '.cache', 'bug-v3-wasm-gz')
-  const targets = ['ffmpeg-core.wasm', 'avif_enc.wasm', 'brotli_wasm_bg.wasm']
+  const cacheDir = path.resolve(process.cwd(), 'node_modules', '.cache', 'bug-v3-wasm-cache')
+  const targets = [
+    { fileName: 'ffmpeg-core.wasm', format: 'br' },
+    { fileName: 'avif_enc.wasm', format: 'br' },
+    { fileName: 'brotli_wasm_bg.wasm', format: 'gz' }
+  ]
   const toMb = bytes => `${(bytes / 1024 / 1024).toFixed(1)}MB`
 
   try {
@@ -169,7 +174,7 @@ async function compressWasmAssets() {
   }
 
   await Promise.all(
-    targets.map(async fileName => {
+    targets.map(async ({ fileName, format }) => {
       const wasmPath = path.join(assetsDir, fileName)
       if (!fs.existsSync(wasmPath)) {
         console.log(`ℹ️ dist/assets/${fileName} 不存在，跳过 wasm 压缩`)
@@ -178,34 +183,76 @@ async function compressWasmAssets() {
       const startedAt = Date.now()
       const raw = fs.readFileSync(wasmPath)
       const hash = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16)
-      const cachePath = path.join(cacheDir, `${fileName}.${raw.length}.${hash}.gz`)
-      const outPath = `${wasmPath}.gz`
+      const cachePath = path.join(cacheDir, `${fileName}.${raw.length}.${hash}.${format}`)
+      const outPath = `${wasmPath}.${format}`
 
       if (fs.existsSync(cachePath)) {
         fs.copyFileSync(cachePath, outPath)
         const cachedSize = fs.statSync(outPath).size
         fs.rmSync(wasmPath)
         console.log(
-          `🗜️ ${fileName} → ${fileName}.gz: ${toMb(raw.length)} → ${toMb(cachedSize)} (cached, ${Date.now() - startedAt}ms)`
+          `🗜️ ${fileName} → ${fileName}.${format}: ${toMb(raw.length)} → ${toMb(cachedSize)} (cached, ${Date.now() - startedAt}ms)`
         )
         return
       }
 
-      const gzipped = await gzipAsync(raw, { level: 9 })
-      fs.writeFileSync(outPath, gzipped)
+      const compressed =
+        format === 'br'
+          ? await brotliCompressAsync(raw, {
+              params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 }
+            })
+          : await gzipAsync(raw, { level: 9 })
+      fs.writeFileSync(outPath, compressed)
       try {
-        fs.writeFileSync(cachePath, gzipped)
+        fs.writeFileSync(cachePath, compressed)
       } catch {
         // Best-effort cache write; never fail the build if node_modules is read-only.
       }
       fs.rmSync(wasmPath)
       console.log(
-        `🗜️ ${fileName} → ${fileName}.gz: ${toMb(raw.length)} → ${toMb(
-          gzipped.length
+        `🗜️ ${fileName} → ${fileName}.${format}: ${toMb(raw.length)} → ${toMb(
+          compressed.length
         )} (${Date.now() - startedAt}ms)`
       )
     })
   )
+}
+
+function minifyDistLocales() {
+  const localesDir = path.resolve(process.cwd(), 'dist', '_locales')
+  if (!fs.existsSync(localesDir)) return
+
+  let rawTotal = 0
+  let minTotal = 0
+  let count = 0
+
+  for (const entry of fs.readdirSync(localesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const messagesPath = path.join(localesDir, entry.name, 'messages.json')
+    if (!fs.existsSync(messagesPath)) continue
+
+    const rawText = fs.readFileSync(messagesPath, 'utf8')
+    const parsed = JSON.parse(rawText)
+    const slim = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value && typeof value === 'object' && 'message' in value) {
+        slim[key] = value.placeholders
+          ? { message: value.message, placeholders: value.placeholders }
+          : { message: value.message }
+      }
+    }
+    const minified = JSON.stringify(slim)
+    fs.writeFileSync(messagesPath, minified)
+    rawTotal += Buffer.byteLength(rawText, 'utf8')
+    minTotal += Buffer.byteLength(minified, 'utf8')
+    count++
+  }
+
+  if (count > 0) {
+    console.log(
+      `🌐 _locales minified (${count} files): ${(rawTotal / 1024).toFixed(1)} KiB → ${(minTotal / 1024).toFixed(1)} KiB`
+    )
+  }
 }
 
 const viteArgs = buildType === 'dev' ? [] : ['build', ...(watchBuild ? ['--watch'] : [])]
@@ -227,8 +274,9 @@ child.on('exit', async code => {
   if (code === 0 && buildType !== 'dev') {
     try {
       await compressWasmAssets()
+      minifyDistLocales()
     } catch (error) {
-      console.error('❌ Failed to compress WASM assets:', error)
+      console.error('❌ Failed to post-process build assets:', error)
       process.exit(1)
     }
     console.log('✅ Build completed!')

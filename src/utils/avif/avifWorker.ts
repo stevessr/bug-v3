@@ -4,12 +4,12 @@ type AvifWorkerRequest =
   | {
       type: 'init'
       id: number
-      wasmGzUrl: string
+      wasmBinary?: ArrayBuffer
     }
   | {
       type: 'encode'
       id: number
-      wasmGzUrl: string
+      wasmBinary?: ArrayBuffer
       width: number
       height: number
       buffer: ArrayBuffer
@@ -22,7 +22,7 @@ self.onmessage = async (event: MessageEvent<AvifWorkerRequest>) => {
 
   try {
     if (payload.type === 'init') {
-      await ensureLocalAvifEncoderReady(payload.wasmGzUrl)
+      await ensureLocalAvifEncoderReady(payload.wasmBinary)
       self.postMessage({ id: payload.id, ok: true })
       return
     }
@@ -32,7 +32,7 @@ self.onmessage = async (event: MessageEvent<AvifWorkerRequest>) => {
       payload.width,
       payload.height
     )
-    const encoded = await encodeAvifInThread(pixels, payload.wasmGzUrl, payload.options)
+    const encoded = await encodeAvifInThread(pixels, payload.wasmBinary, payload.options)
     self.postMessage({ id: payload.id, ok: true, buffer: encoded }, { transfer: [encoded] })
   } catch (error) {
     self.postMessage({

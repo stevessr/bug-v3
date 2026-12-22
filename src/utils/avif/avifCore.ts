@@ -12,49 +12,35 @@ const hasWasmMagic = (buffer: ArrayBuffer): boolean => {
 }
 
 let initPromise: Promise<void> | null = null
-let initializedUrl: string | null = null
 
-export function ensureLocalAvifEncoderReady(wasmGzUrl: string): Promise<void> {
-  if (initPromise && initializedUrl === wasmGzUrl) {
+export function ensureLocalAvifEncoderReady(wasmBinary?: ArrayBuffer): Promise<void> {
+  if (initPromise) {
     return initPromise
   }
 
-  initializedUrl = wasmGzUrl
-  initPromise = (async () => {
-    if (typeof DecompressionStream !== 'function') return
+  if (!wasmBinary || !hasWasmMagic(wasmBinary)) {
+    // Fall back to default uncompressed avif_enc.wasm in dev/watch builds.
+    return Promise.resolve()
+  }
 
-    let wasmBinary: Uint8Array | null = null
-    try {
-      const response = await fetch(wasmGzUrl)
-      if (!response.ok || !response.body) return
-      const buffer = await new Response(
-        response.body.pipeThrough(new DecompressionStream('gzip'))
-      ).arrayBuffer()
-      if (!hasWasmMagic(buffer)) return
-      wasmBinary = new Uint8Array(buffer)
-    } catch {
-      // Fall back to default uncompressed avif_enc.wasm in dev/watch builds.
-      return
-    }
-
-    await initAvifEncoder({
-      wasmBinary
-    } as unknown as Parameters<typeof initAvifEncoder>[0])
-  })().catch(error => {
-    initPromise = null
-    initializedUrl = null
-    throw error
-  })
+  initPromise = initAvifEncoder({
+    wasmBinary: new Uint8Array(wasmBinary)
+  } as unknown as Parameters<typeof initAvifEncoder>[0])
+    .then(() => undefined)
+    .catch(error => {
+      initPromise = null
+      throw error
+    })
 
   return initPromise
 }
 
 export async function encodeAvifInThread(
   data: ImageData,
-  wasmGzUrl: string,
+  wasmBinary?: ArrayBuffer,
   options?: AvifEncodeOptions
 ): Promise<ArrayBuffer> {
-  await ensureLocalAvifEncoderReady(wasmGzUrl)
+  await ensureLocalAvifEncoderReady(wasmBinary)
   return options ? encode(data, options) : encode(data)
 }
 

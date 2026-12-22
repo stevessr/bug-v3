@@ -121,6 +121,7 @@ export function renderDiscourseMarkdown(input: string): string {
     if (!item) return ''
     return katex.renderToString(item.tex, {
       displayMode: kind === 'BLOCK',
+      output: 'mathml',
       throwOnError: false
     })
   })

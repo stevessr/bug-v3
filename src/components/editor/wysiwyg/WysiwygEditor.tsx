@@ -745,6 +745,7 @@ export default defineComponent({
       const renderedFormula = formulaWysiwyg.value
         ? katex.renderToString(value, {
             displayMode: formulaDisplay.value === 'block',
+            output: 'mathml',
             throwOnError: false
           })
         : escapeAttr(value)
@@ -1023,6 +1024,7 @@ export default defineComponent({
       formulaPreviewHtml: formulaWysiwyg.value
         ? katex.renderToString(formula.value, {
             displayMode: formulaDisplay.value === 'block',
+            output: 'mathml',
             throwOnError: false
           })
         : '',
