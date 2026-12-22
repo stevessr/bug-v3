@@ -1,9 +1,10 @@
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import katex from 'katex'
 
 import { renderBBCode } from './parser'
 import { parseEmojiShortcodeToMarkdown } from './emojiShortcode'
+
+import { renderTexToMathML } from '@/utils/texToMathml'
 
 /**
  * Discourse 富文本渲染（对齐官方 discourse-markdown 渲染结构）
@@ -29,6 +30,22 @@ const SANITIZE_TAGS = [
   'mo',
   'annotation',
   'annotation-xml',
+  'mtext',
+  'mspace',
+  'mfrac',
+  'msqrt',
+  'mroot',
+  'msub',
+  'msup',
+  'msubsup',
+  'munder',
+  'mover',
+  'munderover',
+  'mtable',
+  'mtr',
+  'mtd',
+  'mstyle',
+  'menclose',
   'svg',
   'path',
   'img',
@@ -61,7 +78,19 @@ const SANITIZE_ATTRS = [
   'preload',
   'data-code-wrap',
   'data-post',
-  'data-topic'
+  'data-topic',
+  'display',
+  'xmlns',
+  'encoding',
+  'mathvariant',
+  'mathcolor',
+  'accent',
+  'fence',
+  'stretchy',
+  'linethickness',
+  'columnalign',
+  'linebreak',
+  'notation'
 ]
 
 /** 全部 Discourse BBCode 标签（含闭合标签的预处理） */
@@ -119,10 +148,8 @@ export function renderDiscourseMarkdown(input: string): string {
   html = html.replace(/@@MATH_(BLOCK|INLINE)_(\d+)@@/g, (_match, kind, index) => {
     const item = mathBlocks[Number(index)]
     if (!item) return ''
-    return katex.renderToString(item.tex, {
-      displayMode: kind === 'BLOCK',
-      output: 'mathml',
-      throwOnError: false
+    return renderTexToMathML(item.tex, {
+      displayMode: kind === 'BLOCK'
     })
   })
 

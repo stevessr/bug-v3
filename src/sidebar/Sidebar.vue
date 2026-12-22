@@ -13,7 +13,7 @@ import LazyEmojiGrid from '../popup/components/LazyEmojiGrid.vue'
 import { usePopup } from '../popup/usePopup'
 import { useEmojiImages } from '../composables/useEmojiImages'
 
-// Agent 面板异步加载：包含浏览器 AI runtime / katex / marked / dompurify
+// Agent 面板异步加载：包含浏览器 AI runtime / marked / dompurify / MathML 渲染
 // 等大型依赖，仅在用户切到 agent 视图时再下载
 const Agent = defineAsyncComponent(() => import('./Agent.vue'))
 

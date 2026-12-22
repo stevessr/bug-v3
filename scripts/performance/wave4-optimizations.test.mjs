@@ -109,13 +109,12 @@ test('favoriteReferences.recordFavoriteUse resolves source references and increm
   assert.equal(updated.emojis[0].lastUsed, 999)
 })
 
-test('Agent.vue memoizes renderMarkdown and lazy-loads katex in MathML mode without CSS', () => {
+test('Agent.vue memoizes renderMarkdown and uses zero-dep TeX-to-MathML without katex', () => {
   const src = read('src/sidebar/Agent.vue')
-  assert.doesNotMatch(src, /^import\s+katex\s+from\s+['"]katex['"]/m)
+  assert.doesNotMatch(src, /from\s+['"]katex['"]/)
   assert.doesNotMatch(src, /katex\/dist\/katex\.min\.css/)
   assert.match(src, /markdownRenderCache/)
-  assert.match(src, /import\(['"]katex['"]\)/)
-  assert.match(src, /output:\s*['"]mathml['"]/)
+  assert.match(src, /renderTexToMathML/)
 })
 
 test('bootstrap main.css excludes Ant Design overrides and Discourse emojis bypass barrel import', () => {

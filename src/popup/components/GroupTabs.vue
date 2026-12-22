@@ -4,7 +4,7 @@ import { toRefs, type Ref, ref, watch } from 'vue'
 import CachedImage from '@/components/CachedImage.vue'
 import type { EmojiGroup } from '@/types/type'
 import { isImageUrl, normalizeImageUrl } from '@/utils/isImageUrl'
-import { useEmojiStore } from '@/stores/emojiStore'
+import { useEmojiCoreStore } from '@/stores/emojiCoreStore'
 import { shouldUseImageCache } from '@/utils/imageCachePolicy'
 
 const { t } = useI18n()
@@ -22,7 +22,7 @@ const { groups, activeGroupId, setActive } = toRefs(props) as {
   setActive: Ref<(id: string) => void>
 }
 
-const emojiStore = useEmojiStore()
+const emojiStore = useEmojiCoreStore()
 
 // 分组图标缓存
 const groupIconSources = ref<Map<string, string>>(new Map())

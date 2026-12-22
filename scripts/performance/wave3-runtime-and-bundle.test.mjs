@@ -18,7 +18,7 @@ test('Sidebar.vue keeps Ant Design out of initial emoji view', () => {
 })
 
 test('emojiStore and useStorageSync batch dirty keys and coalesce external changes', () => {
-  const storeSrc = read('src/stores/emojiStore.ts')
+  const storeSrc = read('src/stores/emojiCoreStore.ts')
   assert.match(storeSrc, /dirtyGroupIds\s*=\s*new Set/)
   assert.doesNotMatch(storeSrc, /\.\.\.groups\.value\.map\(group => storage\.setEmojiGroup/)
   assert.doesNotMatch(storeSrc, /storage\.checkStorageHealth\(\)/)

@@ -566,8 +566,14 @@ export default defineConfig(({ mode }) => {
                     },
                     {
                       name: 'vendor-ui',
-                      test: /[\\/]node_modules[\\/](?:ant-design-vue[\\/]es[\\/](?:_util|config-provider|theme|locale|style|button|message|vc-util|_cssinjs)[\\/]|@ant-design[\\/]colors[\\/])/,
+                      test: /[\\/]node_modules[\\/](?:ant-design-vue[\\/]es[\\/](?:_util|config-provider|theme|locale|style|button|message|vc-util|_cssinjs)[\\/]|@ant-design[\\/]colors[\\/]|@ant-design[\\/]icons-vue[\\/]es[\\/](?:components|utils)|@ant-design[\\/]icons-(?:vue|svg)[\\/]es[\\/](?:icons|asn)[\\/](?:CheckCircleFilled|CloseCircleFilled|ExclamationCircleFilled|InfoCircleFilled|LoadingOutlined|EllipsisOutlined)\.js$)/,
                       priority: 30
+                    },
+                    {
+                      name: 'vendor-icons',
+                      test: /[\\/]node_modules[\\/]@ant-design[\\/]icons-(?:vue|svg)[\\/]es[\\/](?:icons|asn)[\\/]/,
+                      minShareCount: 2,
+                      priority: 25
                     },
                     {
                       name: 'vendor-sanitize',
@@ -585,14 +591,15 @@ export default defineConfig(({ mode }) => {
                       priority: 19
                     },
                     {
+                      name: 'vendor-helpers',
+                      test: /[\\/]node_modules[\\/](?:@babel[\\/]runtime|lodash-es|@ctrl[\\/]tinycolor)[\\/]/,
+                      minShareCount: 2,
+                      priority: 17
+                    },
+                    {
                       name: 'vendor-image',
                       test: /[\\/]node_modules[\\/](?:@jsquash|@ffmpeg)[\\/]/,
                       priority: 15
-                    },
-                    {
-                      name: 'vendor-katex',
-                      test: /[\\/]node_modules[\\/]katex[\\/]/,
-                      priority: 12
                     }
                     // Modules not captured above are split by Rolldown's
                     // automatic chunking instead of a monolithic vendor chunk.

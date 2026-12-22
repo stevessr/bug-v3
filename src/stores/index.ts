@@ -22,5 +22,8 @@ export { useTagStore, type TagStore, type TagStoreOptions } from './tagStore'
 export { useSyncStore, type SyncStore, type SyncStoreOptions, type SyncResult } from './syncStore'
 export { useCssStore, type CssStore, type CssStoreOptions } from './cssStore'
 
+// Lightweight core store (Popup / Sidebar / shared UI)
+export { useEmojiCoreStore } from './emojiCoreStore'
+
 // Main store (still the primary entry point for components)
 export { useEmojiStore } from './emojiStore'

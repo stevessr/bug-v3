@@ -3,6 +3,7 @@
 import { spawn } from 'child_process'
 import crypto from 'crypto'
 import fs from 'fs'
+import { createRequire } from 'module'
 import path from 'path'
 import { promisify } from 'util'
 import zlib from 'zlib'
@@ -218,6 +219,52 @@ async function compressWasmAssets() {
   )
 }
 
+async function minifyFfmpegCoreJs() {
+  const targetPath = path.resolve(process.cwd(), 'dist', 'assets', 'ffmpeg-core.js')
+  if (!fs.existsSync(targetPath)) return
+
+  const startedAt = Date.now()
+  const raw = fs.readFileSync(targetPath)
+  const hash = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16)
+  const cacheDir = path.resolve(process.cwd(), 'node_modules', '.cache', 'bug-v3-wasm-cache')
+  const cachePath = path.join(cacheDir, `ffmpeg-core.js.${raw.length}.${hash}.min.js`)
+
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true })
+  } catch {
+    // Ignore read-only cache directories.
+  }
+
+  if (fs.existsSync(cachePath)) {
+    fs.copyFileSync(cachePath, targetPath)
+    const cachedSize = fs.statSync(targetPath).size
+    console.log(
+      `✨ ffmpeg-core.js minified: ${(raw.length / 1024).toFixed(1)} KiB → ${(cachedSize / 1024).toFixed(1)} KiB (cached, ${Date.now() - startedAt}ms)`
+    )
+    return
+  }
+
+  const req = createRequire(import.meta.url)
+  const viteReq = createRequire(req.resolve('vite'))
+  const { rolldown } = await import(viteReq.resolve('rolldown'))
+  const bundle = await rolldown({ input: targetPath, treeshake: false })
+  try {
+    const out = await bundle.generate({ format: 'es', minify: true, comments: false })
+    const minified = out.output[0].code
+    fs.writeFileSync(targetPath, minified)
+    try {
+      fs.writeFileSync(cachePath, minified)
+    } catch {
+      // Best-effort cache write.
+    }
+    console.log(
+      `✨ ffmpeg-core.js minified: ${(raw.length / 1024).toFixed(1)} KiB → ${(Buffer.byteLength(minified, 'utf8') / 1024).toFixed(1)} KiB (${Date.now() - startedAt}ms)`
+    )
+  } finally {
+    await bundle.close()
+  }
+}
+
 function minifyDistLocales() {
   const localesDir = path.resolve(process.cwd(), 'dist', '_locales')
   if (!fs.existsSync(localesDir)) return
@@ -273,7 +320,7 @@ child.on('error', error => {
 child.on('exit', async code => {
   if (code === 0 && buildType !== 'dev') {
     try {
-      await compressWasmAssets()
+      await Promise.all([compressWasmAssets(), minifyFfmpegCoreJs()])
       minifyDistLocales()
     } catch (error) {
       console.error('❌ Failed to post-process build assets:', error)

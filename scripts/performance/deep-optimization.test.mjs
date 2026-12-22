@@ -157,6 +157,53 @@ test('dist CSS, fonts, highlight.js, and fflate chunks meet deep-optimization ta
     `vendor-highlight.js too large: ${vendorHighlightBytes} bytes`
   )
 
+  // No katex chunks or fonts remain.
+  assert.equal(
+    fs.existsSync(path.join(distDir, 'js', 'vendor-katex.js')),
+    false,
+    'vendor-katex.js should not exist after removing katex'
+  )
+
+  // Minified ffmpeg-core.js stays a normal 'self' asset for MV3 CSP.
+  const ffmpegJsPath = path.join(assetsDir, 'ffmpeg-core.js')
+  if (fs.existsSync(ffmpegJsPath)) {
+    const ffmpegJsBytes = fs.statSync(ffmpegJsPath).size
+    assert.ok(ffmpegJsBytes < 75 * 1024, `ffmpeg-core.js too large: ${ffmpegJsBytes} bytes`)
+  }
+
+  // Consolidated Ant Design icons chunk.
+  assert.ok(
+    fs.existsSync(path.join(distDir, 'js', 'vendor-icons.js')),
+    'dist/js/vendor-icons.js should exist'
+  )
+
+  const auditPath = path.join(distDir, 'performance-audit.json')
+  if (fs.existsSync(auditPath)) {
+    const audit = JSON.parse(fs.readFileSync(auditPath, 'utf8'))
+    assert.ok(
+      audit.entries.popup.jsBytes < 230 * 1024,
+      `popup initial JS too large: ${audit.entries.popup.jsBytes}`
+    )
+    assert.ok(
+      audit.entries.sidebar.jsBytes < 230 * 1024,
+      `sidebar initial JS too large: ${audit.entries.sidebar.jsBytes}`
+    )
+    assert.ok(
+      audit.entries.options.jsBytes < 570 * 1024,
+      `options initial JS too large: ${audit.entries.options.jsBytes}`
+    )
+    assert.equal(
+      audit.entries.popup.files.some(f => f.path === 'js/emojiStore.js'),
+      false,
+      'popup must not eagerly load js/emojiStore.js'
+    )
+    assert.equal(
+      audit.entries.sidebar.files.some(f => f.path === 'js/emojiStore.js'),
+      false,
+      'sidebar must not eagerly load js/emojiStore.js'
+    )
+  }
+
   assert.equal(
     fs.existsSync(path.join(distDir, 'js', 'browser2.js')),
     false,
@@ -164,7 +211,67 @@ test('dist CSS, fonts, highlight.js, and fflate chunks meet deep-optimization ta
   )
 })
 
-test('KaTeX uses native MathML without CSS imports and legacy unused CSS is removed', () => {
+function loadTexToMathML() {
+  const source = read('src/utils/texToMathml.ts')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022
+    }
+  })
+  const mod = { exports: {} }
+  const fn = new Function('require', 'module', 'exports', outputText)
+  fn(
+    specifier => {
+      throw new Error(`Unexpected import in texToMathml.ts: ${specifier}`)
+    },
+    mod,
+    mod.exports
+  )
+  return mod.exports.renderTexToMathML
+}
+
+test('zero-dep renderTexToMathML converts common TeX safely without katex', () => {
+  const render = loadTexToMathML()
+
+  const quad = render('\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}', { displayMode: true })
+  assert.match(
+    quad,
+    /<span class="katex"><math xmlns="http:\/\/www\.w3\.org\/1998\/Math\/MathML" display="block">/
+  )
+  assert.match(quad, /<mfrac>/)
+  assert.match(quad, /<msqrt>/)
+  assert.match(quad, /<msup>/)
+  assert.match(quad, /±/)
+
+  const sumBlock = render('\\sum_{i=1}^{n} x_i^2', { displayMode: true })
+  assert.match(sumBlock, /<munderover>/)
+  const sumInline = render('\\sum_{i=1}^{n} x_i^2', { displayMode: false })
+  assert.match(sumInline, /<msubsup>/)
+
+  assert.match(render('\\sqrt[3]{x}'), /<mroot>/)
+  assert.match(render('\\binom{n}{k}'), /linethickness="0"/)
+  assert.match(render('\\begin{pmatrix}a & b \\\\ c & d\\end{pmatrix}'), /<mtable>/)
+  assert.match(render('\\begin{cases}x & x>0 \\\\ -x & x\\le 0\\end{cases}'), /<mtable>/)
+  assert.match(render('\\left(\\frac{1}{2}\\right)'), /stretchy="true"/)
+  assert.match(render('\\mathbb{R}'), /ℝ/)
+  assert.match(render('\\text{if } x > 0'), /<mtext>if <\/mtext>/)
+  assert.match(render('\\alpha + \\Omega'), /α.*Ω/)
+
+  // XSS escaping & malformed TeX resilience.
+  const xss = render('<script>alert("x")</script> & 1')
+  assert.doesNotMatch(xss, /<script>/)
+  assert.match(xss, /&lt;/)
+  assert.match(xss, /&quot;/)
+  assert.doesNotThrow(() => render('\\frac{1}{2 + \\left(unclosed'))
+  assert.doesNotThrow(() => render('\\right] \\begin{pmatrix}a & b'))
+})
+
+test('katex is removed, duplicate re-exports are cleaned, and Popup uses emojiCoreStore', () => {
+  const pkg = JSON.parse(read('package.json'))
+  assert.equal('katex' in (pkg.dependencies || {}), false, 'katex still in dependencies')
+  assert.equal('katex' in (pkg.devDependencies || {}), false, 'katex still in devDependencies')
+
   const legacyCss = path.join(
     repoRoot,
     'src/options/components/discourse/linux.do/common_25b41dadd66e3b53bfd4a1d524b95f32d910daa5.css'
@@ -181,8 +288,30 @@ test('KaTeX uses native MathML without CSS imports and legacy unused CSS is remo
   for (const rel of katexFiles) {
     const src = read(rel)
     assert.doesNotMatch(src, /katex\/dist\/katex\.min\.css/, `${rel} must not import katex CSS`)
-    assert.match(src, /output:\s*['"]mathml['"]/, `${rel} must render KaTeX as MathML`)
+    assert.doesNotMatch(src, /from\s+['"]katex['"]/, `${rel} must not import katex`)
+    assert.match(src, /renderTexToMathML/, `${rel} must use renderTexToMathML`)
   }
+
+  for (const rel of [
+    'src/popup/usePopup.ts',
+    'src/popup/components/GroupTabs.vue',
+    'src/popup/components/LazyEmojiGrid.vue',
+    'src/components/CachedImage.vue',
+    'src/utils/imageUrlHelper.ts',
+    'src/composables/useEmojiImages.ts'
+  ]) {
+    const src = read(rel)
+    assert.match(src, /emojiCoreStore/, `${rel} should use emojiCoreStore`)
+    assert.doesNotMatch(src, /from\s+['"]@\/stores(?:\/emojiStore)?['"]/)
+  }
+
+  const coreStore = read('src/stores/emojiCoreStore.ts')
+  for (const heavy of ['emojiCrudStore', 'groupStore', 'tagStore', 'cssStore', 'syncStore']) {
+    assert.equal(coreStore.includes(heavy), false, `emojiCoreStore must not import ${heavy}`)
+  }
+
+  const discourseUpload = read('src/utils/discourseUpload.ts')
+  assert.doesNotMatch(discourseUpload, /export\s*\{[^}]*extractDiscourseUploadMetadata/s)
 })
 
 test('Brotli-9 round-trips WASM magic header payload cleanly', () => {

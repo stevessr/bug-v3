@@ -2,7 +2,6 @@
 import { defineComponent, ref, watch, computed, onMounted } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import katex from 'katex'
 
 import EmojiPicker from './EmojiPicker'
 import PluginEmojiPicker from './PluginEmojiPicker'
@@ -11,6 +10,7 @@ import WysiwygEditorToolbar from './WysiwygEditorToolbar'
 import WysiwygEditorDialogs from './WysiwygEditorDialogs'
 import { decodeDiscourseDraftSource, encodeDiscourseDraftSource } from './discourseDrafts'
 
+import { renderTexToMathML } from '@/utils/texToMathml'
 import { renderDiscourseMarkdown } from '@/options/components/discourse/bbcode/renderDiscourse'
 import { useDiscourseUpload } from '@/options/components/discourse/composables/useDiscourseUpload'
 import './styles/EmojiPicker.css'
@@ -743,10 +743,8 @@ export default defineComponent({
       const displayClass = formulaDisplay.value === 'block' ? 'is-block' : 'is-inline'
       moveCaretAfterDraftBlock()
       const renderedFormula = formulaWysiwyg.value
-        ? katex.renderToString(value, {
-            displayMode: formulaDisplay.value === 'block',
-            output: 'mathml',
-            throwOnError: false
+        ? renderTexToMathML(value, {
+            displayMode: formulaDisplay.value === 'block'
           })
         : escapeAttr(value)
       insertHtml(
@@ -1022,10 +1020,8 @@ export default defineComponent({
       formulaDisplay: formulaDisplay.value,
       formulaWysiwyg: formulaWysiwyg.value,
       formulaPreviewHtml: formulaWysiwyg.value
-        ? katex.renderToString(formula.value, {
-            displayMode: formulaDisplay.value === 'block',
-            output: 'mathml',
-            throwOnError: false
+        ? renderTexToMathML(formula.value, {
+            displayMode: formulaDisplay.value === 'block'
           })
         : '',
       wrapMode: wrapMode.value,

@@ -194,6 +194,7 @@ declare global {
   const removeCacheEntries: typeof import('./utils/imageCache').removeCacheEntries
   const removeDiscourseDomain: typeof import('./utils/simpleStorage').removeDiscourseDomain
   const removeEmojiGroup: typeof import('./utils/simpleStorage').removeEmojiGroup
+  const renderTexToMathML: typeof import('./utils/texToMathml').renderTexToMathML
   const repairEmptyStorage: typeof import('./utils/simpleStorage').repairEmptyStorage
   const resetToDefaults: typeof import('./utils/simpleStorage').resetToDefaults
   const resolveComponent: typeof import('vue').resolveComponent
@@ -345,6 +346,9 @@ declare global {
   // @ts-ignore
   export type { TenorMediaFormat, TenorResult, TenorSearchResponse, TenorSearchOptions, TenorFeaturedOptions } from './utils/tenor'
   import('./utils/tenor')
+  // @ts-ignore
+  export type { RenderTexOptions } from './utils/texToMathml'
+  import('./utils/texToMathml')
   // @ts-ignore
   export type { DiscourseUploadService, UploadService, UploadServiceResult, UploadOptions } from './utils/uploadServices'
   import('./utils/uploadServices')
@@ -544,6 +548,7 @@ declare module 'vue' {
     readonly removeCacheEntries: UnwrapRef<typeof import('./utils/imageCache')['removeCacheEntries']>
     readonly removeDiscourseDomain: UnwrapRef<typeof import('./utils/simpleStorage')['removeDiscourseDomain']>
     readonly removeEmojiGroup: UnwrapRef<typeof import('./utils/simpleStorage')['removeEmojiGroup']>
+    readonly renderTexToMathML: UnwrapRef<typeof import('./utils/texToMathml')['renderTexToMathML']>
     readonly repairEmptyStorage: UnwrapRef<typeof import('./utils/simpleStorage')['repairEmptyStorage']>
     readonly resetToDefaults: UnwrapRef<typeof import('./utils/simpleStorage')['resetToDefaults']>
     readonly resolveComponent: UnwrapRef<typeof import('vue')['resolveComponent']>

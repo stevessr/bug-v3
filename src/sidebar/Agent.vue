@@ -4,6 +4,7 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { message as antMessage } from 'ant-design-vue'
 
+import { renderTexToMathML } from '@/utils/texToMathml'
 import { nanoid } from '@/utils/nanoid'
 import '@/styles/antdOverrides.css'
 import { useAgentSettings } from '@/agent/useAgentSettings'
@@ -197,27 +198,9 @@ marked.setOptions({
 
 const MARKDOWN_CACHE_LIMIT = 200
 const markdownRenderCache = new Map<string, string>()
-let katexModule: (typeof import('katex'))['default'] | null = null
-let katexLoadPromise: Promise<void> | null = null
-const katexReadyVersion = ref(0)
-
-const ensureKatexLoaded = () => {
-  if (katexModule || katexLoadPromise) return
-  katexLoadPromise = import('katex')
-    .then(mod => {
-      katexModule = mod.default
-      markdownRenderCache.clear()
-      katexReadyVersion.value++
-    })
-    .catch(() => {
-      katexLoadPromise = null
-    })
-}
 
 const renderMarkdown = (input: string) => {
   if (!input) return ''
-  // Subscribe rendered output to lazy KaTeX readiness so formulas re-render once loaded
-  void katexReadyVersion.value
 
   const cached = markdownRenderCache.get(input)
   if (cached !== undefined) {
@@ -239,19 +222,11 @@ const renderMarkdown = (input: string) => {
   })
   let html = marked.parse(source) as string
   if (blocks.length > 0) {
-    if (!katexModule) {
-      ensureKatexLoaded()
-    }
     html = html.replace(/@@MATH_(BLOCK|INLINE)_(\d+)@@/g, (_, kind, index) => {
       const item = blocks[Number(index)]
       if (!item) return ''
-      if (!katexModule) {
-        return item.display ? `$$${item.tex}$$` : `$${item.tex}$`
-      }
-      return katexModule.renderToString(item.tex, {
-        displayMode: kind === 'BLOCK',
-        output: 'mathml',
-        throwOnError: false
+      return renderTexToMathML(item.tex, {
+        displayMode: kind === 'BLOCK'
       })
     })
   }
@@ -263,20 +238,48 @@ const renderMarkdown = (input: string) => {
       'mi',
       'mn',
       'mo',
+      'mtext',
+      'mspace',
+      'mfrac',
+      'msqrt',
+      'mroot',
+      'msub',
+      'msup',
+      'msubsup',
+      'munder',
+      'mover',
+      'munderover',
+      'mtable',
+      'mtr',
+      'mtd',
+      'mstyle',
+      'menclose',
       'annotation',
-      'annotation-xml',
-      'svg',
-      'path'
+      'annotation-xml'
     ],
-    ADD_ATTR: ['class', 'style']
+    ADD_ATTR: [
+      'class',
+      'style',
+      'display',
+      'xmlns',
+      'encoding',
+      'mathvariant',
+      'mathcolor',
+      'width',
+      'accent',
+      'fence',
+      'stretchy',
+      'linethickness',
+      'columnalign',
+      'linebreak',
+      'notation'
+    ]
   })
-  if (katexModule || blocks.length === 0) {
-    if (markdownRenderCache.size >= MARKDOWN_CACHE_LIMIT) {
-      const oldestKey = markdownRenderCache.keys().next().value
-      if (oldestKey !== undefined) markdownRenderCache.delete(oldestKey)
-    }
-    markdownRenderCache.set(input, sanitized)
+  if (markdownRenderCache.size >= MARKDOWN_CACHE_LIMIT) {
+    const oldestKey = markdownRenderCache.keys().next().value
+    if (oldestKey !== undefined) markdownRenderCache.delete(oldestKey)
   }
+  markdownRenderCache.set(input, sanitized)
   return sanitized
 }
 

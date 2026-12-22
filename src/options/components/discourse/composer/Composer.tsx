@@ -1,7 +1,6 @@
 import { computed, ref, watch, defineComponent, onBeforeUnmount, onMounted, nextTick } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import katex from 'katex'
 import { Input, Button, Select, TreeSelect } from 'ant-design-vue'
 
 import type { DiscourseCategory, DiscourseUser } from '../types'
@@ -37,6 +36,7 @@ import {
 
 import { WysiwygEditor } from '@/components/editor/wysiwyg'
 import { serializeWysiwygDiscourseDrafts } from '@/components/editor/wysiwyg/discourseDrafts'
+import { renderTexToMathML } from '@/utils/texToMathml'
 
 import '../css/Composer.css'
 import '../css/highlight.css'
@@ -380,10 +380,8 @@ export default defineComponent({
       html = html.replace(/@@MATH_(BLOCK|INLINE)_(\d+)@@/g, (_match, kind, index) => {
         const item = mathBlocks[Number(index)]
         if (!item) return ''
-        return katex.renderToString(item.tex, {
-          displayMode: kind === 'BLOCK',
-          output: 'mathml',
-          throwOnError: false
+        return renderTexToMathML(item.tex, {
+          displayMode: kind === 'BLOCK'
         })
       })
 
@@ -397,6 +395,22 @@ export default defineComponent({
           'mo',
           'annotation',
           'annotation-xml',
+          'mtext',
+          'mspace',
+          'mfrac',
+          'msqrt',
+          'mroot',
+          'msub',
+          'msup',
+          'msubsup',
+          'munder',
+          'mover',
+          'munderover',
+          'mtable',
+          'mtr',
+          'mtd',
+          'mstyle',
+          'menclose',
           'svg',
           'path',
           'img',
@@ -423,6 +437,18 @@ export default defineComponent({
           'width',
           'height',
           'rel',
+          'display',
+          'xmlns',
+          'encoding',
+          'mathvariant',
+          'mathcolor',
+          'accent',
+          'fence',
+          'stretchy',
+          'linethickness',
+          'columnalign',
+          'linebreak',
+          'notation',
           'loading',
           'controls',
           'preload',
@@ -445,6 +471,22 @@ export default defineComponent({
           'mo',
           'annotation',
           'annotation-xml',
+          'mtext',
+          'mspace',
+          'mfrac',
+          'msqrt',
+          'mroot',
+          'msub',
+          'msup',
+          'msubsup',
+          'munder',
+          'mover',
+          'munderover',
+          'mtable',
+          'mtr',
+          'mtd',
+          'mstyle',
+          'menclose',
           'svg',
           'path',
           'img',
@@ -471,6 +513,18 @@ export default defineComponent({
           'width',
           'height',
           'rel',
+          'display',
+          'xmlns',
+          'encoding',
+          'mathvariant',
+          'mathcolor',
+          'accent',
+          'fence',
+          'stretchy',
+          'linethickness',
+          'columnalign',
+          'linebreak',
+          'notation',
           'loading',
           'controls',
           'preload',

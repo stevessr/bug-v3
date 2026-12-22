@@ -8,7 +8,7 @@ import CachedImage from '../../components/CachedImage.vue'
 
 import GeminiNamingModal from './GeminiNamingModal.vue'
 
-import { extractDiscourseUploadMetadata } from '@/utils/discourseUpload'
+import { extractDiscourseUploadMetadata } from '@/utils/discourseUploadMetadata'
 
 const props = defineProps<{ show: boolean; groups: unknown[]; defaultGroupId?: string }>()
 

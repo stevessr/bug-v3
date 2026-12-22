@@ -1,11 +1,11 @@
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 
-import { useEmojiStore } from '@/stores/emojiStore'
+import { useEmojiCoreStore } from '@/stores/emojiCoreStore'
 import type { Emoji } from '@/types/type'
 import { buildMarkdownImage } from '@/utils/emojiMarkdown'
 
 export function usePopup(options?: { manageUrl?: boolean }) {
-  const emojiStore = useEmojiStore()
+  const emojiStore = useEmojiCoreStore()
   const localScale = ref(100)
   const showCopyToast = ref(false)
   const manageUrl = options?.manageUrl ?? true

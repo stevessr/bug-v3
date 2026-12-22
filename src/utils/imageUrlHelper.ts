@@ -4,7 +4,7 @@
  * 优化版本：利用增强的图片缓存系统
  */
 
-import { useEmojiStore } from '@/stores'
+import { useEmojiCoreStore } from '@/stores/emojiCoreStore'
 import { resolveImageCacheStrategy, shouldPreferCache } from '@/utils/imageCachePolicy'
 
 declare const __ENABLE_LOGGING__: boolean
@@ -78,7 +78,7 @@ export async function getEmojiImageUrl(
   options: ImageUrlOptions = {}
 ): Promise<string> {
   const { preferCache = true, fallbackUrl } = options
-  const emojiStore = useEmojiStore()
+  const emojiStore = useEmojiCoreStore()
   const strategy = resolveImageCacheStrategy(emojiStore.settings)
 
   // Determine the primary URL to use with cache-busting
@@ -123,7 +123,7 @@ export function getEmojiImageUrlSync(
   options: ImageUrlOptions = {}
 ): string {
   const { preferCache = true } = options
-  const emojiStore = useEmojiStore()
+  const emojiStore = useEmojiCoreStore()
   const strategy = resolveImageCacheStrategy(emojiStore.settings)
 
   // Determine the primary URL to use with cache-busting
@@ -156,7 +156,7 @@ export async function getEmojiImageUrlWithLoading(
   options: ImageUrlOptions = {}
 ): Promise<{ url: string; isLoading: boolean; isFromCache: boolean }> {
   const { preferCache = true, fallbackUrl } = options
-  const emojiStore = useEmojiStore()
+  const emojiStore = useEmojiCoreStore()
   const strategy = resolveImageCacheStrategy(emojiStore.settings)
 
   // Determine the primary URL to use with cache-busting
@@ -227,7 +227,7 @@ export async function preloadImages(
   options: { batchSize?: number; delay?: number; toMemory?: boolean } = {}
 ): Promise<void> {
   const { batchSize = 6, delay = 50, toMemory = true } = options
-  const emojiStore = useEmojiStore()
+  const emojiStore = useEmojiCoreStore()
   const strategy = resolveImageCacheStrategy(emojiStore.settings)
 
   if (strategy === 'force-source') {
@@ -277,7 +277,7 @@ export async function getEmojiImageUrls(
   options: ImageUrlOptions = {}
 ): Promise<Map<string, string>> {
   const { preferCache = true } = options
-  const emojiStore = useEmojiStore()
+  const emojiStore = useEmojiCoreStore()
   const strategy = resolveImageCacheStrategy(emojiStore.settings)
   const results = new Map<string, string>()
 

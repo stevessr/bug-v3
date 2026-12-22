@@ -255,12 +255,6 @@ export function isLinuxDoDiscourseBase(baseUrl: string): boolean {
   }
 }
 
-export {
-  extractDiscourseUploadMetadata,
-  isDiscourseShortPath,
-  type DiscourseUploadMetadata
-} from './discourseUploadMetadata'
-
 export function normalizeDiscourseUploadUrl(
   baseUrl: string | undefined,
   response:

@@ -2,9 +2,10 @@ import { defineComponent, computed, type PropType } from 'vue'
 import { Modal } from 'ant-design-vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import katex from 'katex'
 
 import '../css/Composer.css'
+
+import { renderTexToMathML } from '@/utils/texToMathml'
 
 marked.setOptions({ breaks: true, gfm: true })
 
@@ -49,10 +50,8 @@ export default defineComponent({
       html = html.replace(/@@MATH_(BLOCK|INLINE)_(\d+)@@/g, (_match, kind, index) => {
         const item = blocks[Number(index)]
         if (!item) return ''
-        return katex.renderToString(item.tex, {
-          displayMode: kind === 'BLOCK',
-          output: 'mathml',
-          throwOnError: false
+        return renderTexToMathML(item.tex, {
+          displayMode: kind === 'BLOCK'
         })
       })
       return DOMPurify.sanitize(html, {
@@ -65,11 +64,46 @@ export default defineComponent({
           'mo',
           'annotation',
           'annotation-xml',
+          'mtext',
+          'mspace',
+          'mfrac',
+          'msqrt',
+          'mroot',
+          'msub',
+          'msup',
+          'msubsup',
+          'munder',
+          'mover',
+          'munderover',
+          'mtable',
+          'mtr',
+          'mtd',
+          'mstyle',
+          'menclose',
           'svg',
           'path',
           'img'
         ],
-        ADD_ATTR: ['class', 'style', 'src', 'alt', 'viewBox']
+        ADD_ATTR: [
+          'class',
+          'style',
+          'src',
+          'alt',
+          'viewBox',
+          'display',
+          'xmlns',
+          'encoding',
+          'mathvariant',
+          'mathcolor',
+          'width',
+          'accent',
+          'fence',
+          'stretchy',
+          'linethickness',
+          'columnalign',
+          'linebreak',
+          'notation'
+        ]
       })
     })
 

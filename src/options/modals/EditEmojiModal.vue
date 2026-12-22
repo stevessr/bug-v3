@@ -14,7 +14,7 @@ import { emojiPreviewUploader } from '../utils/emojiPreviewUploader'
 import { getEmojiImageUrlSync } from '../../utils/imageUrlHelper'
 import CachedImage from '../../components/CachedImage.vue'
 import { isLinuxDoUrl } from '../../utils/cdnMapping'
-import { extractDiscourseUploadMetadata } from '../../utils/discourseUpload'
+import { extractDiscourseUploadMetadata } from '../../utils/discourseUploadMetadata'
 
 import GeminiNamingModal from './GeminiNamingModal.vue'
 

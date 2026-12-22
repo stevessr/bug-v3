@@ -3,7 +3,7 @@ import { getChromeAPI } from '../utils/main.ts'
 
 import { downloadAndUploadDirect } from './downloadAndSend'
 
-import { extractDiscourseUploadMetadata } from '@/utils/discourseUpload'
+import { extractDiscourseUploadMetadata } from '@/utils/discourseUploadMetadata'
 
 export async function handleAddEmojiFromWeb(emojiData: any, sendResponse: any) {
   // reference the callback to avoid unused-var lint in some configurations

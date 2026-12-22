@@ -2,7 +2,7 @@
 import { toRefs, watch } from 'vue'
 
 import { useEmojiImages } from '@/composables/useEmojiImages'
-import { useEmojiStore } from '@/stores/emojiStore'
+import { useEmojiCoreStore } from '@/stores/emojiCoreStore'
 import type { Emoji } from '@/types/type'
 import CachedImage from '@/components/CachedImage.vue'
 
@@ -21,7 +21,7 @@ const props = defineProps<{
 
 const emit = defineEmits(['select', 'openOptions'])
 
-const usageStore = useEmojiStore()
+const usageStore = useEmojiCoreStore()
 const groupNameById = computed(() => {
   const map = new Map<string, string>()
   for (const group of usageStore.groups) {

@@ -1,6 +1,6 @@
 import { ref, shallowRef, computed, onUnmounted, watch } from 'vue'
 
-import { useEmojiStore } from '@/stores/emojiStore'
+import { useEmojiCoreStore } from '@/stores/emojiCoreStore'
 import { getEmojiImageUrl, getEmojiImageUrlSync, preloadImages } from '@/utils/imageUrlHelper'
 import {
   resolveImageCacheStrategy,
@@ -57,7 +57,7 @@ export function useEmojiImages(emojis: () => Emoji[], options: UseEmojiImagesOpt
     sourceBatchDelay = 0
   } = options
 
-  const emojiStore = useEmojiStore()
+  const emojiStore = useEmojiCoreStore()
   const imageSources = shallowRef<Map<string, string>>(new Map())
   let resolveGeneration = 0
 

@@ -1,7 +1,7 @@
 import { useEmojiStore } from '../../stores/emojiStore'
 import type { EmojiGroup } from '../../types/type'
 
-import { extractDiscourseUploadMetadata } from '@/utils/discourseUpload'
+import { extractDiscourseUploadMetadata } from '@/utils/discourseUploadMetadata'
 
 function generateEmojiName(emoji: any): string {
   const name = emoji.name || emoji.alt || '未命名'

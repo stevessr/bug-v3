@@ -7,7 +7,7 @@
  */
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 
-import { useEmojiStore } from '@/stores/emojiStore'
+import { useEmojiCoreStore } from '@/stores/emojiCoreStore'
 import {
   resolveImageCacheStrategy,
   isImageDomainBlocked,
@@ -117,7 +117,7 @@ const props = defineProps<{
   loading?: 'lazy' | 'eager'
 }>()
 
-const emojiStore = useEmojiStore()
+const emojiStore = useEmojiCoreStore()
 const wrapperRef = ref<HTMLElement | null>(null)
 const displaySrc = ref(props.src)
 const isCached = ref(false)
