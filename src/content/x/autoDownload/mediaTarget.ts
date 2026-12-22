@@ -1,3 +1,7 @@
+import { getMediaDedupeKey } from '../../../utils/xMediaKey'
+
+export { getMediaDedupeKey }
+
 /**
  * X.com 自动下载目标图片识别与候选取值工具
  *

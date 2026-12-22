@@ -9,6 +9,7 @@ export { AutoDownloadSettingsUI } from './settingsUI'
 export { startImageObserver, stopImageObserver } from './observer'
 export {
   getImageCandidateUrls,
+  getMediaDedupeKey,
   isAutoDownloadTargetImage,
   isFilteredMediaUrl,
   parseSrcsetUrls
@@ -19,27 +20,37 @@ import { AutoDownloadSettingsUI } from './settingsUI'
 import { startImageObserver } from './observer'
 
 let settingsUI: AutoDownloadSettingsUI | null = null
+let autoDownloadInitPromise: Promise<void> | null = null
 
 /**
- * 初始化自动下载功能
+ * 初始化自动下载功能（幂等）
  */
-export async function initAutoDownload(): Promise<void> {
-  try {
-    console.log('[XAutoDownload] Initializing...')
+export function initAutoDownload(): Promise<void> {
+  if (autoDownloadInitPromise) return autoDownloadInitPromise
 
-    // 初始化管理器
-    const manager = getAutoDownloadManager()
-    await manager.init()
+  autoDownloadInitPromise = (async () => {
+    try {
+      console.log('[XAutoDownload] Initializing...')
 
-    // 创建设置界面
-    settingsUI = new AutoDownloadSettingsUI()
-    await settingsUI.init()
+      // 初始化管理器
+      const manager = getAutoDownloadManager()
+      await manager.init()
 
-    // 启动图片观察器
-    startImageObserver()
+      // 创建设置界面
+      if (!settingsUI) {
+        settingsUI = new AutoDownloadSettingsUI()
+      }
+      await settingsUI.init()
 
-    console.log('[XAutoDownload] Initialized successfully')
-  } catch (error) {
-    console.error('[XAutoDownload] Initialization failed:', error)
-  }
+      // 启动图片观察器
+      startImageObserver()
+
+      console.log('[XAutoDownload] Initialized successfully')
+    } catch (error) {
+      autoDownloadInitPromise = null
+      console.error('[XAutoDownload] Initialization failed:', error)
+    }
+  })()
+
+  return autoDownloadInitPromise
 }

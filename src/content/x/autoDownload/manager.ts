@@ -1,5 +1,6 @@
 import { DOA, createE } from '../../utils/dom/createEl'
 import type { DownloadImageMessage } from '../../../types/messages'
+import { getMediaDedupeKey } from '../../../utils/xMediaKey'
 
 import { getImageCandidateUrls, isAutoDownloadTargetImage } from './mediaTarget'
 import { decodeHistory, decodeSettings, encodeHistory, encodeSettings } from './storageCodec'
@@ -29,6 +30,7 @@ const DEFAULT_SETTINGS: AutoDownloadSettings = {
  */
 interface DownloadImageResponse {
   success: boolean
+  deduplicated?: boolean
   error?: string
 }
 
@@ -133,6 +135,7 @@ let toastContainer: HTMLElement | null = null
 function getToastContainer() {
   if (!toastContainer) {
     toastContainer = createE('div', {
+      id: 'x-autodownload-toast-container',
       style: `
       position: fixed;
       right: max(16px, env(safe-area-inset-right));
@@ -202,17 +205,79 @@ function showToast(message: string, type: 'success' | 'error' = 'success') {
 export class AutoDownloadManager {
   private settings: AutoDownloadSettings = { ...DEFAULT_SETTINGS }
   private history: Map<string, number> = new Map()
+  private historyMediaIndex: Map<string, number> = new Map()
+  private inFlightDownloads: Set<string> = new Set()
   private initialized = false
+  private initPromise: Promise<void> | null = null
+  private storageListenerBound = false
   private historySaveInFlight: Promise<void> | null = null
   private historySaveDirty = false
 
-  async init(): Promise<void> {
-    if (this.initialized) return
-    this.initialized = true
+  init(): Promise<void> {
+    if (this.initialized) return Promise.resolve()
+    if (this.initPromise) return this.initPromise
 
-    await this.loadSettings()
-    await this.loadHistory()
-    this.cleanExpiredHistory()
+    const run = async () => {
+      try {
+        await this.loadSettings()
+        await this.loadHistory()
+        this.cleanExpiredHistory()
+        this.bindStorageListener()
+        this.initialized = true
+      } catch (error) {
+        this.initPromise = null
+        throw error
+      }
+    }
+
+    this.initPromise = run()
+    return this.initPromise
+  }
+
+  private bindStorageListener(): void {
+    if (this.storageListenerBound || typeof window === 'undefined') return
+    this.storageListenerBound = true
+
+    window.addEventListener('storage', event => {
+      if (event.storageArea !== localStorage) return
+      if (event.key === HISTORY_KEY && event.newValue) {
+        void this.mergeStoredHistory(event.newValue)
+      } else if (event.key === STORAGE_KEY) {
+        void this.loadSettings()
+      }
+    })
+  }
+
+  private rebuildHistoryMediaIndex(): void {
+    this.historyMediaIndex.clear()
+    for (const [url, timestamp] of this.history.entries()) {
+      const mediaKey = getMediaDedupeKey(url)
+      const prev = this.historyMediaIndex.get(mediaKey)
+      if (prev === undefined || timestamp > prev) {
+        this.historyMediaIndex.set(mediaKey, timestamp)
+      }
+    }
+  }
+
+  private mergeDecodedHistory(decoded: Map<string, number>): void {
+    const now = Date.now()
+    for (const [url, timestamp] of decoded.entries()) {
+      if (now - timestamp >= HISTORY_EXPIRY_TIME) continue
+      const existing = this.history.get(url)
+      if (existing === undefined || timestamp > existing) {
+        this.history.set(url, timestamp)
+      }
+    }
+    this.rebuildHistoryMediaIndex()
+  }
+
+  private async mergeStoredHistory(raw: string): Promise<void> {
+    try {
+      const decoded = await decodeHistory(raw)
+      this.mergeDecodedHistory(decoded)
+    } catch (error) {
+      console.warn('[AutoDownloadManager] Failed to sync history from storage event:', error)
+    }
   }
 
   private async loadSettings(): Promise<void> {
@@ -228,7 +293,8 @@ export class AutoDownloadManager {
   private async loadHistory(): Promise<void> {
     try {
       const stored = localStorage.getItem(HISTORY_KEY)
-      this.history = await decodeHistory(stored ?? '')
+      const decoded = await decodeHistory(stored ?? '')
+      this.mergeDecodedHistory(decoded)
     } catch (error) {
       console.warn('[AutoDownloadManager] Failed to load history:', error)
     }
@@ -276,26 +342,55 @@ export class AutoDownloadManager {
       }
     }
 
+    this.rebuildHistoryMediaIndex()
+
     if (changed) {
       this.saveHistory()
     }
   }
 
   private isInHistory(url: string): boolean {
-    const timestamp = this.history.get(url)
-    if (!timestamp) return false
+    const now = Date.now()
+    const mediaKey = getMediaDedupeKey(url)
+    const exactTimestamp = this.history.get(url)
+    const mediaTimestamp = this.historyMediaIndex.get(mediaKey)
 
-    if (Date.now() - timestamp < HISTORY_EXPIRY_TIME) {
+    if (
+      (exactTimestamp !== undefined && now - exactTimestamp < HISTORY_EXPIRY_TIME) ||
+      (mediaTimestamp !== undefined && now - mediaTimestamp < HISTORY_EXPIRY_TIME)
+    ) {
       return true
     }
 
-    this.history.delete(url)
-    this.saveHistory()
+    let changed = false
+    if (exactTimestamp !== undefined) {
+      this.history.delete(url)
+      changed = true
+    }
+    if (mediaTimestamp !== undefined) {
+      for (const [entryUrl, ts] of this.history.entries()) {
+        if (getMediaDedupeKey(entryUrl) === mediaKey && now - ts >= HISTORY_EXPIRY_TIME) {
+          this.history.delete(entryUrl)
+          changed = true
+        }
+      }
+      this.historyMediaIndex.delete(mediaKey)
+    }
+
+    if (changed) {
+      this.saveHistory()
+    }
     return false
   }
 
   private addToHistory(url: string): void {
-    this.history.set(url, Date.now())
+    const now = Date.now()
+    this.history.set(url, now)
+    const mediaKey = getMediaDedupeKey(url)
+    const prev = this.historyMediaIndex.get(mediaKey)
+    if (prev === undefined || now > prev) {
+      this.historyMediaIndex.set(mediaKey, now)
+    }
     this.saveHistory()
   }
 
@@ -326,38 +421,53 @@ export class AutoDownloadManager {
 
   shouldDownload(url: string): boolean {
     if (!this.settings.enableAutoDownload) return false
+    if (this.inFlightDownloads.has(getMediaDedupeKey(url))) return false
     if (this.isInHistory(url)) return false
     return this.matchesSuffixes(url)
   }
 
   async triggerAutoDownload(imageUrl: string): Promise<void> {
+    if (this.initPromise && !this.initialized) {
+      await this.initPromise
+    }
     if (!this.shouldDownload(imageUrl)) return
 
-    console.log(`[AutoDownloadManager] Triggering download for: ${imageUrl}`)
+    const dedupeKey = getMediaDedupeKey(imageUrl)
+    this.inFlightDownloads.add(dedupeKey)
     this.addToHistory(imageUrl)
 
-    // 发送消息给 background 处理下载（source 仅用于后台日志，非类型化字段）
-    const response = await sendMessageToBackground({
-      type: 'DOWNLOAD_IMAGE',
-      url: imageUrl
-    })
+    console.log(`[AutoDownloadManager] Triggering download for: ${imageUrl}`)
 
-    if (response?.success) {
-      console.log(`[AutoDownloadManager] Download started: ${imageUrl}`)
-      // 提取文件名用于显示
-      let displayFilename = 'image'
-      try {
-        const u = new URL(imageUrl)
-        const pathname = u.pathname
-        const name = pathname.split('/').pop()
-        if (name) displayFilename = name
-      } catch {
-        /* ignore */
+    try {
+      // 发送消息给 background 处理下载（source 仅用于后台日志，非类型化字段）
+      const response = await sendMessageToBackground({
+        type: 'DOWNLOAD_IMAGE',
+        url: imageUrl
+      })
+
+      if (response?.success) {
+        if (response.deduplicated) {
+          console.log(`[AutoDownloadManager] Download deduplicated by background: ${imageUrl}`)
+          return
+        }
+        console.log(`[AutoDownloadManager] Download started: ${imageUrl}`)
+        // 提取文件名用于显示
+        let displayFilename = 'image'
+        try {
+          const u = new URL(imageUrl)
+          const pathname = u.pathname
+          const name = pathname.split('/').pop()
+          if (name) displayFilename = name
+        } catch {
+          /* ignore */
+        }
+        showToast(`Started: ${displayFilename}`, 'success')
+      } else {
+        console.error(`[AutoDownloadManager] Download failed: ${imageUrl}`, response?.error)
+        showToast('Download failed', 'error')
       }
-      showToast(`Started: ${displayFilename}`, 'success')
-    } else {
-      console.error(`[AutoDownloadManager] Download failed: ${imageUrl}`, response?.error)
-      showToast('Download failed', 'error')
+    } finally {
+      this.inFlightDownloads.delete(dedupeKey)
     }
   }
 

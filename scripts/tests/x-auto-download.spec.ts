@@ -131,6 +131,7 @@ const ARTICLE_2_HTML = `
 let bundleDir = ''
 let bundleCode = ''
 let carouselBundleCode = ''
+let downloadHandlerBundleCode = ''
 
 test.beforeAll(async () => {
   const { build } = await import('vite')
@@ -165,6 +166,22 @@ test.beforeAll(async () => {
     }
   })
   carouselBundleCode = await readFile(path.join(carouselDir, 'carousel.js'), 'utf8')
+
+  const handlerDir = path.join(bundleDir, 'handler')
+  await build({
+    configFile: false,
+    logLevel: 'error',
+    build: {
+      outDir: handlerDir,
+      lib: {
+        entry: path.resolve('src/background/handlers/handleDownloadImage.ts'),
+        formats: ['iife'],
+        name: 'XDownloadHandlerFixture',
+        fileName: () => 'handler.js'
+      }
+    }
+  })
+  downloadHandlerBundleCode = await readFile(path.join(handlerDir, 'handler.js'), 'utf8')
 })
 
 test.afterAll(async () => {
@@ -507,4 +524,331 @@ test('carousel overlay does not run idle requestAnimationFrame loops and cleans 
   // Removing dialog removes the detached overlay cleanly via observer
   await page.evaluate(() => document.getElementById('dlg')!.remove())
   await expect(page.locator('.x-emoji-overlay-wrapper')).toHaveCount(0)
+})
+
+test('debounces rapid src -> srcset hydration jitter on the same lightbox image into a single 4096x4096 download', async ({
+  page
+}) => {
+  const downloads = await setupXPage(page)
+
+  await page.evaluate(async () => {
+    const api = (window as any).XAutoDownloadFixture
+    const manager = api.getAutoDownloadManager()
+    await manager.init()
+    await manager.updateSettings('enableAutoDownload', true)
+    api.startImageObserver()
+  })
+
+  await page.evaluate(() => {
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.innerHTML = `
+      <div data-testid="swipe-to-dismiss">
+        <img id="jitter-img" alt="Image" src="https://pbs.twimg.com/media/RapidJitter001A?format=jpg&amp;name=large">
+      </div>
+    `
+    document.body.appendChild(dialog)
+    setTimeout(() => {
+      const img = document.getElementById('jitter-img') as HTMLImageElement | null
+      if (img) {
+        img.setAttribute(
+          'srcset',
+          'https://pbs.twimg.com/media/RapidJitter001A?format=jpg&name=large 2048w, https://pbs.twimg.com/media/RapidJitter001A?format=jpg&name=4096x4096 4096w'
+        )
+      }
+    }, 20)
+  })
+
+  await expect
+    .poll(() => downloads)
+    .toEqual(['https://pbs.twimg.com/media/RapidJitter001A?format=jpg&name=4096x4096'])
+
+  await page.waitForTimeout(250)
+  expect(downloads).toEqual([
+    'https://pbs.twimg.com/media/RapidJitter001A?format=jpg&name=4096x4096'
+  ])
+
+  await page.evaluate(() => (window as any).XAutoDownloadFixture.stopImageObserver())
+})
+
+test('deduplicates across URL variants of the same twimg media ID while preserving case sensitivity', async ({
+  page
+}) => {
+  const downloads = await setupXPage(page)
+
+  await page.evaluate(async () => {
+    const api = (window as any).XAutoDownloadFixture
+    const manager = api.getAutoDownloadManager()
+    await manager.init()
+    await manager.updateSettings('enableAutoDownload', true)
+    api.startImageObserver()
+  })
+
+  await page.evaluate(() => {
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.innerHTML = `
+      <div data-testid="swipe-to-dismiss">
+        <img id="variant-img" src="https://pbs.twimg.com/media/MediaVariant01B?format=jpg&amp;name=large">
+      </div>
+    `
+    document.body.appendChild(dialog)
+  })
+
+  await expect
+    .poll(() => downloads)
+    .toEqual(['https://pbs.twimg.com/media/MediaVariant01B?format=jpg&name=large'])
+
+  // Same mediaId with different name, format, extension path, or reordered query params must not re-download
+  await page.evaluate(() => {
+    const container = document.querySelector('[data-testid="swipe-to-dismiss"]')!
+    const variants = [
+      'https://pbs.twimg.com/media/MediaVariant01B?format=jpg&name=4096x4096',
+      'https://pbs.twimg.com/media/MediaVariant01B?name=large&format=jpg',
+      'https://pbs.twimg.com/media/MediaVariant01B?format=webp&name=large',
+      'https://pbs.twimg.com/media/MediaVariant01B.jpg?name=large'
+    ]
+    for (const url of variants) {
+      const img = document.createElement('img')
+      img.src = url
+      container.appendChild(img)
+    }
+  })
+
+  await page.waitForTimeout(250)
+  expect(downloads).toHaveLength(1)
+
+  // Different case in base64url mediaId IS a distinct media item and should download
+  await page.evaluate(() => {
+    const container = document.querySelector('[data-testid="swipe-to-dismiss"]')!
+    const img = document.createElement('img')
+    img.src = 'https://pbs.twimg.com/media/MediaVariant01b?format=jpg&name=large'
+    container.appendChild(img)
+  })
+
+  await expect
+    .poll(() => downloads)
+    .toEqual([
+      'https://pbs.twimg.com/media/MediaVariant01B?format=jpg&name=large',
+      'https://pbs.twimg.com/media/MediaVariant01b?format=jpg&name=large'
+    ])
+
+  await page.evaluate(() => (window as any).XAutoDownloadFixture.stopImageObserver())
+})
+
+test('coalesces rapid burst of direct checkForImages and triggerAutoDownload calls while sendMessage is in-flight', async ({
+  page
+}) => {
+  const downloads = await setupXPage(page)
+
+  await page.evaluate(async () => {
+    ;(window as any).chrome.runtime.sendMessage = (
+      message: any,
+      callback?: (resp: any) => void
+    ) => {
+      if (message?.type === 'DOWNLOAD_IMAGE') {
+        ;(window as any).recordAutoDownload(message.url)
+        setTimeout(() => callback?.({ success: true }), 50)
+      } else {
+        callback?.({ success: false })
+      }
+    }
+
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.innerHTML = `
+      <div data-testid="swipe-to-dismiss">
+        <img src="https://pbs.twimg.com/media/InFlightBurst1A?format=jpg&amp;name=large">
+      </div>
+    `
+    document.body.appendChild(dialog)
+
+    const api = (window as any).XAutoDownloadFixture
+    const manager = api.getAutoDownloadManager()
+    await manager.init()
+    await manager.updateSettings('enableAutoDownload', true)
+
+    manager.checkForImages(document.body)
+    manager.checkForImages(document.body)
+    void manager.triggerAutoDownload(
+      'https://pbs.twimg.com/media/InFlightBurst1A?format=jpg&name=large'
+    )
+    void manager.triggerAutoDownload(
+      'https://pbs.twimg.com/media/InFlightBurst1A?format=jpg&name=4096x4096'
+    )
+  })
+
+  await page.waitForTimeout(150)
+  expect(downloads).toEqual(['https://pbs.twimg.com/media/InFlightBurst1A?format=jpg&name=large'])
+})
+
+test('transient lightbox image removed within debounce window triggers zero downloads', async ({
+  page
+}) => {
+  const downloads = await setupXPage(page)
+
+  await page.evaluate(async () => {
+    const api = (window as any).XAutoDownloadFixture
+    const manager = api.getAutoDownloadManager()
+    await manager.init()
+    await manager.updateSettings('enableAutoDownload', true)
+    api.startImageObserver()
+
+    const dialog = document.createElement('div')
+    dialog.id = 'transient-dlg'
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.innerHTML = `
+      <div data-testid="swipe-to-dismiss">
+        <img src="https://pbs.twimg.com/media/TransientImg01A?format=jpg&amp;name=large">
+      </div>
+    `
+    document.body.appendChild(dialog)
+    setTimeout(() => dialog.remove(), 20)
+  })
+
+  await page.waitForTimeout(250)
+  expect(downloads).toEqual([])
+
+  await page.evaluate(() => (window as any).XAutoDownloadFixture.stopImageObserver())
+})
+
+test('background handleDownloadImage deduplicates rapid in-flight and recent requests by media ID', async ({
+  page
+}) => {
+  await page.route('https://**/*', route => {
+    if (route.request().url() === 'https://x.com/home') {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><html><body></body></html>'
+      })
+    }
+    return route.abort()
+  })
+  await page.goto('https://x.com/home')
+  await page.addScriptTag({ content: downloadHandlerBundleCode })
+
+  const result = await page.evaluate(async () => {
+    const downloadCalls: string[] = []
+    let nextId = 1
+    ;(window as any).chrome = {
+      runtime: { lastError: undefined },
+      downloads: {
+        setUiOptions: () => {},
+        download: (opts: { url: string }, cb: (id?: number) => void) => {
+          downloadCalls.push(opts.url)
+          const id = nextId++
+          setTimeout(() => cb(id), 25)
+        }
+      }
+    }
+
+    const { handleDownloadImage } = (window as any).XDownloadHandlerFixture
+    const invoke = (url: string) =>
+      new Promise<any>(resolve => {
+        void handleDownloadImage({ type: 'DOWNLOAD_IMAGE', url }, resolve)
+      })
+
+    const [resp1, resp2] = await Promise.all([
+      invoke('https://pbs.twimg.com/media/BgDedupe000001A?format=jpg&name=large'),
+      invoke('https://pbs.twimg.com/media/BgDedupe000001A?format=jpg&name=4096x4096')
+    ])
+
+    // Subsequent call within TTL window after completion is also deduplicated
+    const resp3 = await invoke('https://pbs.twimg.com/media/BgDedupe000001A?format=webp&name=large')
+
+    return { downloadCalls, resp1, resp2, resp3 }
+  })
+
+  expect(result.downloadCalls).toEqual([
+    'https://pbs.twimg.com/media/BgDedupe000001A?format=jpg&name=large'
+  ])
+  expect(result.resp1).toEqual({ success: true, downloadId: 1 })
+  expect(result.resp2).toEqual({ success: true, deduplicated: true })
+  expect(result.resp3).toEqual({ success: true, deduplicated: true })
+})
+
+test('userscript x-auto-download.user.js debounces src -> srcset jitter and deduplicates media variants', async ({
+  page
+}) => {
+  const downloads: string[] = []
+  await page.exposeBinding('recordGmDownloadJitter', (_source, url: string) => {
+    downloads.push(url)
+  })
+  await page.route('https://**/*', route => {
+    if (route.request().url() === 'https://x.com/home') {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><html><body></body></html>'
+      })
+    }
+    return route.abort()
+  })
+  await page.goto('https://x.com/home')
+
+  await page.evaluate(() => {
+    const store: Record<string, any> = {
+      'x-autodownload-settings': 'ADS1 1\u0001name=large,name=4096x4096'
+    }
+    ;(window as any).GM_getValue = (key: string, fallback: any) =>
+      key in store ? store[key] : fallback
+    ;(window as any).GM_setValue = (key: string, val: any) => {
+      store[key] = val
+    }
+    ;(window as any).GM_registerMenuCommand = () => {}
+    ;(window as any).GM_download = (opts: { url: string; onload?: () => void }) => {
+      ;(window as any).recordGmDownloadJitter(opts.url)
+      setTimeout(() => opts.onload?.(), 20)
+    }
+  })
+
+  const userscript = await readFile(path.resolve('scripts/userjs/x-auto-download.user.js'), 'utf8')
+  await page.addScriptTag({ content: userscript })
+
+  await page.evaluate(() => {
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.innerHTML = `
+      <div data-testid="swipe-to-dismiss">
+        <img id="us-jitter-img" src="https://pbs.twimg.com/media/UserscriptJtr1A?format=jpg&amp;name=large">
+      </div>
+    `
+    document.body.appendChild(dialog)
+    setTimeout(() => {
+      const img = document.getElementById('us-jitter-img') as HTMLImageElement | null
+      if (img) {
+        img.setAttribute(
+          'srcset',
+          'https://pbs.twimg.com/media/UserscriptJtr1A?format=jpg&name=large 2048w, https://pbs.twimg.com/media/UserscriptJtr1A?format=jpg&name=4096x4096 4096w'
+        )
+      }
+    }, 20)
+  })
+
+  await expect
+    .poll(() => downloads)
+    .toEqual(['https://pbs.twimg.com/media/UserscriptJtr1A?format=jpg&name=4096x4096'])
+
+  await page.evaluate(() => {
+    const container = document.querySelector('[data-testid="swipe-to-dismiss"]')!
+    const variants = [
+      'https://pbs.twimg.com/media/UserscriptJtr1A?format=webp&name=large',
+      'https://pbs.twimg.com/media/UserscriptJtr1A.jpg?name=large',
+      'https://pbs.twimg.com/media/UserscriptJtr1A?name=large&format=jpg'
+    ]
+    for (const url of variants) {
+      const img = document.createElement('img')
+      img.src = url
+      container.appendChild(img)
+    }
+  })
+
+  await page.waitForTimeout(250)
+  expect(downloads).toEqual([
+    'https://pbs.twimg.com/media/UserscriptJtr1A?format=jpg&name=4096x4096'
+  ])
 })

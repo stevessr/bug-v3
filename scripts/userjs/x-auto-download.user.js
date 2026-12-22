@@ -30,6 +30,37 @@
     '/ext_tw_video_thumb/',
     '/tweet_video_thumb/'
   ]
+  const TWIMG_MEDIA_PATH_RE = /^\/media\/([A-Za-z0-9_-]+?)(?:\.[a-z0-9]+)?$/i
+
+  function getMediaDedupeKey(url) {
+    try {
+      const parsed = new URL(url)
+      const host = parsed.hostname.toLowerCase()
+      if (host === 'pbs.twimg.com' || host.endsWith('.twimg.com')) {
+        const match = parsed.pathname.match(TWIMG_MEDIA_PATH_RE)
+        if (match) {
+          return `twimg:${match[1]}`
+        }
+      }
+
+      if (parsed.search) {
+        const entries = Array.from(parsed.searchParams.entries()).sort((a, b) => {
+          if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1
+          if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1
+          return 0
+        })
+        const sorted = new URLSearchParams()
+        for (const [key, value] of entries) {
+          sorted.append(key, value)
+        }
+        parsed.search = sorted.toString()
+      }
+
+      return parsed.toString()
+    } catch {
+      return url
+    }
+  }
 
   function upgradeImageQuality(url) {
     try {
@@ -605,21 +636,46 @@
     constructor() {
       this.DOWNLOAD_HISTORY_KEY = 'x-autodownload-history'
       this.HISTORY_EXPIRY_TIME = 24 * 60 * 60 * 1000 // 24 hours
+      this.historyObj = {}
+      this.historyMediaIndex = new Map()
+      this.inFlightDownloads = new Set()
       this.historySaveInFlight = null
       this.historySaveDirty = false
       this.settings = this.loadSettings()
       this.historyReady = this.loadHistory()
-      this.cleanExpiredHistory()
+    }
+
+    rebuildHistoryMediaIndex() {
+      this.historyMediaIndex.clear()
+      for (const [url, timestamp] of Object.entries(this.historyObj || {})) {
+        if (typeof timestamp !== 'number') continue
+        const mediaKey = getMediaDedupeKey(url)
+        const prev = this.historyMediaIndex.get(mediaKey)
+        if (prev === undefined || timestamp > prev) {
+          this.historyMediaIndex.set(mediaKey, timestamp)
+        }
+      }
     }
 
     async loadHistory() {
       try {
         const stored = GM_getValue(this.DOWNLOAD_HISTORY_KEY, '')
-        this.historyObj = await decodeHistoryAsync(stored)
+        const loaded = await decodeHistoryAsync(stored)
+        const now = Date.now()
+        const merged = { ...(this.historyObj || {}) }
+        for (const [url, timestamp] of Object.entries(loaded)) {
+          if (typeof timestamp !== 'number' || now - timestamp >= this.HISTORY_EXPIRY_TIME) continue
+          const existing = merged[url]
+          if (existing === undefined || timestamp > existing) {
+            merged[url] = timestamp
+          }
+        }
+        this.historyObj = merged
         this.cleanExpiredHistory()
       } catch (error) {
         console.error('[AutoDownloadManager] Failed to load history:', error)
-        this.historyObj = {}
+        this.historyObj = this.historyObj || {}
+        this.rebuildHistoryMediaIndex()
       }
     }
 
@@ -693,6 +749,8 @@
           }
         }
 
+        this.rebuildHistoryMediaIndex()
+
         if (changed) this.saveHistoryObj(history)
       } catch (error) {
         console.error('[AutoDownloadManager] Failed to clean history:', error)
@@ -726,7 +784,13 @@
     addToHistory(url) {
       try {
         const history = this.historyObj || {}
-        history[url] = Date.now()
+        const now = Date.now()
+        history[url] = now
+        const mediaKey = getMediaDedupeKey(url)
+        const prev = this.historyMediaIndex.get(mediaKey)
+        if (prev === undefined || now > prev) {
+          this.historyMediaIndex.set(mediaKey, now)
+        }
         this.saveHistoryObj(history)
       } catch (error) {
         console.error('[AutoDownloadManager] Failed to add to history:', error)
@@ -736,17 +800,35 @@
     isInHistory(url) {
       try {
         const history = this.historyObj || {}
-        const timestamp = history[url]
-        if (!timestamp) return false
-
         const now = Date.now()
-        if (now - timestamp < this.HISTORY_EXPIRY_TIME) {
+        const mediaKey = getMediaDedupeKey(url)
+        const exactTimestamp = history[url]
+        const mediaTimestamp = this.historyMediaIndex.get(mediaKey)
+
+        if (
+          (exactTimestamp !== undefined && now - exactTimestamp < this.HISTORY_EXPIRY_TIME) ||
+          (mediaTimestamp !== undefined && now - mediaTimestamp < this.HISTORY_EXPIRY_TIME)
+        ) {
           return true
-        } else {
-          delete history[url]
-          this.saveHistoryObj(history)
-          return false
         }
+
+        let changed = false
+        if (exactTimestamp !== undefined) {
+          delete history[url]
+          changed = true
+        }
+        if (mediaTimestamp !== undefined) {
+          for (const [entryUrl, ts] of Object.entries(history)) {
+            if (getMediaDedupeKey(entryUrl) === mediaKey && now - ts >= this.HISTORY_EXPIRY_TIME) {
+              delete history[entryUrl]
+              changed = true
+            }
+          }
+          this.historyMediaIndex.delete(mediaKey)
+        }
+
+        if (changed) this.saveHistoryObj(history)
+        return false
       } catch (error) {
         console.error('[AutoDownloadManager] Failed to check history:', error)
         return false
@@ -770,6 +852,7 @@
 
     shouldDownload(url) {
       if (!this.settings.enableAutoDownload) return false
+      if (this.inFlightDownloads.has(getMediaDedupeKey(url))) return false
       if (this.isInHistory(url)) return false
       return this.matchesSuffixes(url)
     }
@@ -777,6 +860,8 @@
     triggerAutoDownload(imageUrl) {
       if (!this.shouldDownload(imageUrl)) return
 
+      const dedupeKey = getMediaDedupeKey(imageUrl)
+      this.inFlightDownloads.add(dedupeKey)
       console.log(`[AutoDownloadManager] Triggering download for: ${imageUrl}`)
       this.addToHistory(imageUrl)
 
@@ -796,12 +881,31 @@
         console.warn('[AutoDownloadManager] Failed to parse URL for filename:', e)
       }
 
-      GM_download({
-        url: imageUrl,
-        name: filename,
-        onload: () => console.log(`[AutoDownloadManager] Download success: ${imageUrl}`),
-        onerror: err => console.error(`[AutoDownloadManager] Download failed: ${imageUrl}`, err)
-      })
+      const releaseInFlight = () => {
+        this.inFlightDownloads.delete(dedupeKey)
+      }
+
+      try {
+        GM_download({
+          url: imageUrl,
+          name: filename,
+          onload: () => {
+            releaseInFlight()
+            console.log(`[AutoDownloadManager] Download success: ${imageUrl}`)
+          },
+          onerror: err => {
+            releaseInFlight()
+            console.error(`[AutoDownloadManager] Download failed: ${imageUrl}`, err)
+          },
+          ontimeout: () => {
+            releaseInFlight()
+            console.error(`[AutoDownloadManager] Download timed out: ${imageUrl}`)
+          }
+        })
+      } catch (err) {
+        releaseInFlight()
+        console.error(`[AutoDownloadManager] Failed to start download: ${imageUrl}`, err)
+      }
     }
   }
 
@@ -1097,21 +1201,112 @@
   new SettingsUI(autoDownloadManager)
 
   // --- Image Observer ---
+  const OBSERVER_DEBOUNCE_MS = 120
+  const OBSERVER_MAX_WAIT_MS = 350
+  const IGNORED_CONTAINER_SELECTOR =
+    'article, #x-autodownload-toggle, #x-autodownload-settings-menu, #x-autodownload-toast-container, .x-emoji-overlay-wrapper'
+
+  function isIgnoredMutationNode(el) {
+    if (
+      el.tagName === 'ARTICLE' ||
+      el.id === 'x-autodownload-toggle' ||
+      el.id === 'x-autodownload-settings-menu' ||
+      el.id === 'x-autodownload-toast-container' ||
+      el.classList?.contains('x-emoji-overlay-wrapper')
+    ) {
+      return true
+    }
+    return Boolean(el.closest(IGNORED_CONTAINER_SELECTOR))
+  }
+
   async function observeImages() {
     if (!document.body) return
     await autoDownloadManager.historyReady
 
+    const pendingRoots = new Set()
+    const pendingImgs = new Set()
+    let debounceTimer = null
+    let firstQueuedAt = 0
+
+    const flushPending = () => {
+      debounceTimer = null
+      firstQueuedAt = 0
+
+      const roots = Array.from(pendingRoots)
+      const imgs = Array.from(pendingImgs)
+      pendingRoots.clear()
+      pendingImgs.clear()
+
+      if (!autoDownloadManager.settings.enableAutoDownload) return
+
+      const uniqueImgs = new Set()
+
+      for (const root of roots) {
+        if (!root.isConnected || isIgnoredMutationNode(root)) continue
+        if (root.tagName === 'IMG') {
+          uniqueImgs.add(root)
+          continue
+        }
+        root.querySelectorAll('img').forEach(img => {
+          if (img.isConnected && !isIgnoredMutationNode(img)) {
+            uniqueImgs.add(img)
+          }
+        })
+      }
+
+      for (const img of imgs) {
+        if (img.isConnected && !isIgnoredMutationNode(img)) {
+          uniqueImgs.add(img)
+        }
+      }
+
+      for (const img of uniqueImgs) {
+        checkImage(img)
+      }
+    }
+
+    const scheduleFlush = () => {
+      const now = Date.now()
+      if (firstQueuedAt === 0) {
+        firstQueuedAt = now
+      }
+      const remainingMax = Math.max(0, OBSERVER_MAX_WAIT_MS - (now - firstQueuedAt))
+      const delay = Math.min(OBSERVER_DEBOUNCE_MS, remainingMax)
+
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer)
+      }
+      debounceTimer = window.setTimeout(flushPending, delay)
+    }
+
     const observer = new MutationObserver(mutations => {
+      if (!autoDownloadManager.settings.enableAutoDownload) return
+
+      let hasQueued = false
       for (const mutation of mutations) {
         if (mutation.type === 'childList') {
           mutation.addedNodes.forEach(node => {
-            if (node.nodeType === 1) {
-              checkForImages(node)
+            if (node.nodeType !== 1) return
+            if (isIgnoredMutationNode(node)) return
+
+            if (node.tagName === 'IMG') {
+              pendingImgs.add(node)
+              hasQueued = true
+            } else if (node.childElementCount > 0 && node.querySelector('img')) {
+              pendingRoots.add(node)
+              hasQueued = true
             }
           })
         } else if (mutation.type === 'attributes' && mutation.target.tagName === 'IMG') {
-          checkImage(mutation.target)
+          if (!isIgnoredMutationNode(mutation.target)) {
+            pendingImgs.add(mutation.target)
+            hasQueued = true
+          }
         }
+      }
+
+      if (hasQueued) {
+        scheduleFlush()
       }
     })
 
@@ -1123,7 +1318,10 @@
     })
 
     // Initial scan
-    checkForImages(document.body)
+    if (autoDownloadManager.settings.enableAutoDownload) {
+      pendingRoots.add(document.body)
+      scheduleFlush()
+    }
   }
 
   function checkForImages(root) {
