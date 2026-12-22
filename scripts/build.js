@@ -19,8 +19,7 @@ const configs = {
 
   'build:prod': {
     ENABLE_LOGGING: 'false',
-    NODE_ENV: 'production',
-    BUILD_MINIFIER: 'terser'
+    NODE_ENV: 'production'
   },
   'build:minimal': {
     ENABLE_LOGGING: 'false',
@@ -45,7 +44,6 @@ const configs = {
   'build:perf': {
     ENABLE_LOGGING: 'false',
     NODE_ENV: 'production',
-    BUILD_MINIFIER: 'terser',
     BUILD_MANIFEST: 'true'
   }
 }

@@ -275,11 +275,6 @@ export default defineConfig(({ mode }) => {
   const isProd = mode === 'production'
   const isFastBuild = process.env.BUILD_FAST === 'true'
   const shouldMinify = !isFastBuild && process.env.BUILD_MINIFIED !== 'false'
-  const minifier = shouldMinify
-    ? process.env.BUILD_MINIFIER === 'terser'
-      ? 'terser'
-      : true // Vite 8 default: Oxc
-    : false
   const cssMinifier = shouldMinify
     ? true // Vite 8 default: lightningcss
     : false
@@ -451,7 +446,7 @@ export default defineConfig(({ mode }) => {
       },
       sourcemap: !isFastBuild && process.env.BUILD_SOURCEMAP === 'true',
       manifest: !isFastBuild && process.env.BUILD_MANIFEST === 'true',
-      minify: shouldMinify ? minifier : false,
+      minify: shouldMinify ? 'oxc' : false,
       reportCompressedSize: false, // Skip gzip/brotli size calculation for faster builds
       chunkSizeWarningLimit: 1000, // Increase limit to 1000 kB since this is a feature-rich extension
       // 优化：目标现代浏览器
@@ -460,50 +455,6 @@ export default defineConfig(({ mode }) => {
       cssCodeSplit: !isFastBuild,
       cssMinify: shouldMinify ? cssMinifier : false,
       emptyOutDir: !isFastBuild || !enableForumBrowser,
-      terserOptions:
-        !shouldMinify || minifier !== 'terser'
-          ? undefined
-          : {
-              ecma: 2020,
-              module: true,
-              toplevel: true,
-              compress: {
-                ecma: 2020,
-                // 生产环境移除所有 console（除了 console.error）
-                drop_console: isProd,
-                drop_debugger: true, // 始终移除 debugger
-                passes: 4, // 更激进的压缩
-                // 显式移除日志函数
-                pure_funcs: isProd
-                  ? ['console.log', 'console.info', 'console.debug', 'console.warn']
-                  : [],
-                dead_code: true,
-                unused: true,
-                pure_getters: true,
-                hoist_funs: true,
-                unsafe_arrows: true,
-                // 额外的生产环境优化
-                ...(isProd && {
-                  arrows: true, // 转换箭头函数
-                  booleans: true, // 优化布尔值
-                  collapse_vars: true, // 内联变量
-                  comparisons: true, // 优化比较操作
-                  conditionals: true, // 优化条件语句
-                  evaluate: true, // 求值常量表达式
-                  join_vars: true, // 合并变量声明
-                  loops: true, // 优化循环
-                  reduce_vars: true, // 变量优化
-                  sequences: true // 合并语句序列
-                })
-              },
-              format: {
-                comments: false // 移除所有注释
-              },
-              mangle: {
-                safari10: true,
-                toplevel: true
-              }
-            },
       rolldownOptions: {
         input: buildInputs,
         output: {
@@ -511,6 +462,18 @@ export default defineConfig(({ mode }) => {
           chunkFileNames: 'js/[name].js',
           assetFileNames: 'assets/[name].[ext]',
           format: 'es',
+          minify: shouldMinify
+            ? isProd
+              ? {
+                  compress: {
+                    dropConsole: true,
+                    dropDebugger: true
+                  },
+                  mangle: true
+                }
+              : true
+            : 'dce-only',
+          comments: shouldMinify ? false : undefined,
           ...(isFastBuild
             ? {}
             : {

@@ -8,7 +8,6 @@ import promise from 'eslint-plugin-promise'
 import prettier from 'eslint-plugin-prettier'
 import prettierConfig from 'eslint-config-prettier'
 import globals from 'globals'
-import * as jsoncParser from 'jsonc-eslint-parser'
 
 export default [
   // 忽略的文件
@@ -39,22 +38,6 @@ export default [
       '*.pem',
       '*.json'
     ]
-  },
-
-  // Defensive override: if eslint is invoked in a way that bypasses ignore patterns,
-  // explicitly silence rules for the generated runtime JSON so lint won't fail CI.
-  {
-    files: ['src/config/default.json', 'src\\config\\default.json', '**/src/config/default.json'],
-    // Use a JSON-compatible parser so ESLint won't throw a parsing error when --no-ignore is used
-    languageOptions: {
-      parser: jsoncParser
-    },
-    rules: {
-      // defensive: if ignore patterns are bypassed, silence all rules for this generated JSON
-      'prettier/prettier': 'off',
-      'no-unused-vars': 'off',
-      '@typescript-eslint/no-unused-vars': 'off'
-    }
   },
 
   // JavaScript 基础配置

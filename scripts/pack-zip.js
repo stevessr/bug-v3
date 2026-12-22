@@ -4,7 +4,7 @@ import { spawnSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import { ZipArchive } from 'archiver'
+import { collectDirectoryEntries, writeZipFile } from './lib/zip.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -39,34 +39,19 @@ function runBuild() {
 }
 
 async function createZip(outputPath) {
-  return new Promise((resolve, reject) => {
-    const distPath = path.resolve(__dirname, '../dist')
-    const packagePath = path.resolve(__dirname, '../package.json')
-    const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf-8'))
-    const version = packageJson.version
+  const distPath = path.resolve(__dirname, '../dist')
+  const packagePath = path.resolve(__dirname, '../package.json')
+  const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf-8'))
+  const version = packageJson.version
 
-    if (!outputPath) {
-      outputPath = path.resolve(__dirname, `../bug-v3-v${version}.zip`)
-    }
+  if (!outputPath) {
+    outputPath = path.resolve(__dirname, `../bug-v3-v${version}.zip`)
+  }
 
-    console.log(`📦 Creating ZIP: ${outputPath}`)
-
-    const output = fs.createWriteStream(outputPath)
-    const archive = new ZipArchive({ zlib: { level: 9 } })
-
-    output.on('close', () => {
-      console.log(`✅ ZIP created: ${archive.pointer()} bytes`)
-      resolve()
-    })
-
-    archive.on('error', err => {
-      reject(err)
-    })
-
-    archive.pipe(output)
-    archive.directory(distPath, false)
-    archive.finalize()
-  })
+  console.log(`📦 Creating ZIP: ${outputPath}`)
+  const entries = collectDirectoryEntries(distPath, { dot: true })
+  const { bytes } = writeZipFile(outputPath, entries, { level: 9 })
+  console.log(`✅ ZIP created: ${bytes} bytes`)
 }
 
 async function main() {

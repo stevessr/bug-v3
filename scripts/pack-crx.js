@@ -5,7 +5,7 @@ import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import crypto from 'crypto'
-import crx3 from 'crx3'
+import { packCrx3 } from './lib/crx3.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -76,17 +76,15 @@ async function packWithCrx(distPath, keyPath, outPath) {
   console.log(`📦 Packing ${distPath} -> ${outFile}`)
 
   try {
-    // crx3 需要文件列表，我们传入 dist 目录下的 manifest.json
-    const manifestPath = path.join(distPath, 'manifest.json')
-
-    await crx3([manifestPath], {
-      keyPath: keyPath,
-      crxPath: outFile
+    const { appId, bytes } = packCrx3({
+      distPath,
+      keyPath,
+      outputPath: outFile
     })
 
-    console.log('✅ .crx created at', outFile)
+    console.log(`✅ .crx created at ${outFile} (${bytes} bytes, appId=${appId})`)
   } catch (error) {
-    console.error('Failed to pack using crx3:', error.message)
+    console.error('Failed to pack CRX3:', error.message)
     process.exit(1)
   }
 }
