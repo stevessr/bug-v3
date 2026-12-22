@@ -5,7 +5,6 @@ import vue from 'eslint-plugin-vue'
 import vueParser from 'vue-eslint-parser'
 import importPlugin from 'eslint-plugin-import-x'
 import promise from 'eslint-plugin-promise'
-import prettier from 'eslint-plugin-prettier'
 import prettierConfig from 'eslint-config-prettier'
 import globals from 'globals'
 
@@ -56,8 +55,7 @@ export default [
     plugins: {
       '@typescript-eslint': typescript,
       'import-x': importPlugin,
-      promise: promise,
-      prettier: prettier
+      promise: promise
     },
     rules: {
       // TypeScript 规则
@@ -90,10 +88,7 @@ export default [
       'no-undef': 'off',
       'prefer-const': 'error',
       'no-var': 'error',
-      'no-unused-vars': 'off',
-
-      // Prettier 规则
-      'prettier/prettier': 'error'
+      'no-unused-vars': 'off'
     }
   },
 
@@ -113,8 +108,7 @@ export default [
       vue: vue,
       '@typescript-eslint': typescript,
       'import-x': importPlugin,
-      promise: promise,
-      prettier: prettier
+      promise: promise
     },
     rules: {
       // Vue 基础规则
@@ -157,10 +151,7 @@ export default [
       'no-undef': 'off',
       'prefer-const': 'error',
       'no-var': 'error',
-      'no-unused-vars': 'off',
-
-      // Prettier 规则
-      'prettier/prettier': 'error'
+      'no-unused-vars': 'off'
     }
   },
 
@@ -181,8 +172,7 @@ export default [
     },
     plugins: {
       'import-x': importPlugin,
-      promise: promise,
-      prettier: prettier
+      promise: promise
     },
     rules: {
       // Import 规则
@@ -204,10 +194,7 @@ export default [
       'no-alert': 'warn',
       'prefer-const': 'error',
       'no-var': 'error',
-      'no-unused-vars': 'off',
-
-      // Prettier 规则
-      'prettier/prettier': 'error'
+      'no-unused-vars': 'off'
     }
   },
 

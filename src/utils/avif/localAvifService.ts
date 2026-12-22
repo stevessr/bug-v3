@@ -1,8 +1,10 @@
 import { FFmpeg } from '@ffmpeg/ffmpeg'
-import { fetchFile } from '@ffmpeg/util'
 import classWorkerURL from '@ffmpeg/ffmpeg/worker?worker&url'
 import coreURL from '@ffmpeg/core?url'
 import wasmURL from '@ffmpeg/core/wasm?url'
+
+const blobToUint8Array = async (blob: Blob): Promise<Uint8Array> =>
+  new Uint8Array(await blob.arrayBuffer())
 
 import { encodeAvif } from './avifEncoder'
 // 包体积优化：构建脚本（scripts/build.js）把 ~31MB 的 ffmpeg-core.wasm 预压缩为
@@ -374,7 +376,7 @@ class LocalAvifService {
 
         options.onProgress?.({ message: '正在初始化浏览器内 AVIF 封装器...' })
         options.signal?.throwIfAborted()
-        await ffmpeg.writeFile(inputPath, await fetchFile(blob), { signal: options.signal })
+        await ffmpeg.writeFile(inputPath, await blobToUint8Array(blob), { signal: options.signal })
 
         try {
           options.onProgress?.({ message: '正在浏览器内封装动画 AVIF...' })
@@ -433,7 +435,7 @@ class LocalAvifService {
             options.signal?.throwIfAborted()
             const frameName = `${jobId}-frame_${String(i).padStart(4, '0')}.png`
             inputNames.push(frameName)
-            await ffmpeg.writeFile(frameName, await fetchFile(frames[i]), {
+            await ffmpeg.writeFile(frameName, await blobToUint8Array(frames[i]), {
               signal: options.signal
             })
           }

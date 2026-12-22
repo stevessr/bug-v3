@@ -1,6 +1,6 @@
 import { chromium, expect, test, type Page } from '@playwright/test'
 import { build } from 'vite'
-import { deflateSync, strToU8 } from 'fflate'
+import { deflateRawSync } from 'node:zlib'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -144,7 +144,7 @@ test('Brotli stores bytes without Base64 and reduces realistic group size lossle
   expect(JSON.stringify(result.encoded).length).toBeLessThan(JSON.stringify(original).length * 0.2)
   const old =
     'eg1:' +
-    Buffer.from(deflateSync(strToU8(JSON.stringify(original)), { level: 9 })).toString('base64')
+    deflateRawSync(Buffer.from(JSON.stringify(original), 'utf8'), { level: 9 }).toString('base64')
   expect(JSON.stringify(result.encoded).length).toBeLessThan(JSON.stringify(old).length)
   const decodedLegacy = await page.evaluate(async old => {
     const w = window as any

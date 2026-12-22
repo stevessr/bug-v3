@@ -122,8 +122,8 @@ test('bootstrap main.css excludes Ant Design overrides and Discourse emojis bypa
   const mainCss = read('src/styles/main.css')
   assert.doesNotMatch(mainCss, /antdOverrides\.css/)
 
-  const optionsCss = read('src/styles/options.css')
-  assert.match(optionsCss, /antdOverrides\.css/)
+  const optionsMain = read('src/options/main.ts')
+  assert.match(optionsMain, /antdOverrides\.css/)
 
   const linuxDoEmojis = read('src/options/components/discourse/linux.do/emojis.ts')
   assert.match(linuxDoEmojis, /from\s+['"]\.\.\/bbcode\/emojiShortcode['"]/)

@@ -14,17 +14,12 @@ const cleanupContainer = (container: HTMLDivElement) => {
 }
 
 export async function gunzipTgsBlob(blob: Blob): Promise<ArrayBuffer> {
-  if (typeof DecompressionStream === 'function') {
-    const stream = blob.stream().pipeThrough(new DecompressionStream('gzip'))
-    return await new Response(stream).arrayBuffer()
+  if (typeof DecompressionStream !== 'function') {
+    throw new Error('DecompressionStream is not supported in this browser')
   }
 
-  const { gunzipSync } = await import('fflate')
-  const compressed = new Uint8Array(await blob.arrayBuffer())
-  const decompressed = gunzipSync(compressed)
-  const copied = new Uint8Array(decompressed.byteLength)
-  copied.set(decompressed)
-  return copied.buffer
+  const stream = blob.stream().pipeThrough(new DecompressionStream('gzip'))
+  return await new Response(stream).arrayBuffer()
 }
 
 async function captureCanvasAsPng(canvas: HTMLCanvasElement): Promise<Blob> {

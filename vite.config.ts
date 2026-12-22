@@ -1,5 +1,7 @@
 import { fileURLToPath, URL } from 'url'
 import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
 
 import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -160,14 +162,111 @@ function createAntDesignVueOnDemandPlugin(): Plugin {
 }
 
 function createPruneKatexFallbackFontsPlugin(): Plugin {
+  const KATEX_CSS_ID_RE = /katex(?:\.min)?\.css(?:\?.*)?$/
+  const KATEX_FALLBACK_URL_RE =
+    /,url\((?:['"])?fonts\/KaTeX_[^)]+\.(?:woff|ttf)(?:['"])?\)\s*format\(["'](?:woff|truetype)["']\)/g
+
   return {
     name: 'prune-katex-fallback-fonts',
     apply: 'build',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!KATEX_CSS_ID_RE.test(id)) return null
+      const next = code.replace(KATEX_FALLBACK_URL_RE, '')
+      return next === code ? null : { code: next, map: null }
+    },
     generateBundle(_, bundle) {
       for (const fileName of Object.keys(bundle)) {
         if (KATEX_FALLBACK_FONT_RE.test(fileName)) {
           delete bundle[fileName]
         }
+      }
+    }
+  }
+}
+
+function collectUsedFontAwesomeIcons(rootDir: string): Set<string> {
+  const icons = new Set<string>()
+  const targets = [
+    path.join(rootDir, 'src/options/components/discourse'),
+    path.join(rootDir, 'src/options/components/DiscourseBrowser.vue')
+  ]
+  const faTagRe = /<FaIcon\b[^>]*\bname=["']([a-z0-9-]+)["']/gs
+  const iconPropRe = /\bicon:\s*['"]([a-z0-9-]+)['"]/g
+
+  const scanFile = (filePath: string) => {
+    const content = fs.readFileSync(filePath, 'utf8')
+    if (!content.includes('FaIcon') && !content.includes('icon:')) return
+    for (const match of content.matchAll(faTagRe)) icons.add(match[1])
+    for (const match of content.matchAll(iconPropRe)) icons.add(match[1])
+  }
+
+  const walk = (target: string) => {
+    if (!fs.existsSync(target)) return
+    const stat = fs.statSync(target)
+    if (stat.isFile()) {
+      scanFile(target)
+      return
+    }
+    for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
+      const fullPath = path.join(target, entry.name)
+      if (entry.isDirectory()) walk(fullPath)
+      else if (/\.(?:ts|tsx|vue)$/.test(entry.name)) scanFile(fullPath)
+    }
+  }
+
+  for (const target of targets) walk(target)
+  return icons
+}
+
+function createPruneFontAwesomeCssPlugin(): Plugin {
+  const FA_CSS_ID_RE =
+    /node_modules[\\/].*@fortawesome[\\/]fontawesome-free[\\/]css[\\/]fontawesome(?:\.min)?\.css(?:\?.*)?$/
+  const FA_GLYPH_RULE_RE = /(\.fa-[a-z0-9-]+(?:,\.fa-[a-z0-9-]+)*\{--fa:"[^"]+"\})/g
+  const FA_NAME_RE = /\.fa-([a-z0-9-]+)/g
+  const FA_SPIN_KEYFRAMES_RE = /@keyframes fa-spin\{[^}]*\{[^}]*\}[^}]*\{[^}]*\}\}/
+  let cachedIcons: Set<string> | null = null
+
+  return {
+    name: 'prune-fontawesome-css',
+    apply: 'build',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!FA_CSS_ID_RE.test(id)) return null
+      if (!cachedIcons) {
+        const rootDir = fileURLToPath(new URL('.', import.meta.url))
+        cachedIcons = collectUsedFontAwesomeIcons(rootDir)
+      }
+      // Fail open if icon scan looks incomplete.
+      if (cachedIcons.size < 15) return null
+
+      const fa1xIdx = code.indexOf('.fa-1x{')
+      const fa0Idx = code.indexOf('.fa-0{')
+      if (fa1xIdx === -1 || fa0Idx === -1 || fa0Idx <= fa1xIdx) return null
+
+      const header = code.slice(0, fa1xIdx)
+      const middle = code.slice(fa1xIdx, fa0Idx)
+      const spinMatch = middle.match(FA_SPIN_KEYFRAMES_RE)
+      const glyphSection = code.slice(fa0Idx)
+      const keptGlyphs: string[] = []
+
+      for (const match of glyphSection.matchAll(FA_GLYPH_RULE_RE)) {
+        const rule = match[1]
+        const selectorPart = rule.slice(0, rule.indexOf('{'))
+        let needed = false
+        for (const nameMatch of selectorPart.matchAll(FA_NAME_RE)) {
+          if (cachedIcons.has(nameMatch[1])) {
+            needed = true
+            break
+          }
+        }
+        if (needed) keptGlyphs.push(rule)
+      }
+
+      if (keptGlyphs.length === 0) return null
+      return {
+        code: `${header}${spinMatch ? spinMatch[0] : ''}${keptGlyphs.join('')}`,
+        map: null
       }
     }
   }
@@ -350,9 +449,7 @@ export default defineConfig(({ mode }) => {
     // the extension bundle URL instead of the current page origin.
     base: './',
     css: {
-      postcss: './postcss.config.js',
-      // 优化：启用 CSS 代码分割
-      devSourcemap: isDev
+      postcss: './postcss.config.js'
     },
     // resolve alias so imports using @/xxx map to src/xxx
     resolve: {
@@ -368,6 +465,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
       createAntDesignVueOnDemandPlugin(),
       createPruneKatexFallbackFontsPlugin(),
+      createPruneFontAwesomeCssPlugin(),
       createAvifMtStubPlugin(),
       createServiceWorkerSafePreloadPlugin(),
       vue({
@@ -509,7 +607,7 @@ export default defineConfig(({ mode }) => {
                     },
                     {
                       name: 'vendor-highlight',
-                      test: /[\\/]node_modules[\\/]highlight\.js[\\/]/,
+                      test: /[\\/]node_modules[\\/]highlight\.js[\\/](?:es|lib)[\\/]core\.js$/,
                       priority: 19
                     },
                     {

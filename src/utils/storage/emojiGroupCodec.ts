@@ -1,10 +1,14 @@
-import { inflateSync, strFromU8, strToU8 } from 'fflate'
 import type { BrotliWasmType } from 'brotli-wasm'
 
 import { packFavoriteGroup } from '../favoriteReferences'
 // Use the non-eager WASM entry: the package root initializes WASM on import.
 // A relative package path also bypasses its exports map, which hides this entry.
 import initBrotli, * as brotliModule from '../../../node_modules/brotli-wasm/pkg.web/brotli_wasm.js'
+
+import { inflateSync } from './inflateSync'
+
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
 
 const COMPACT_KEYS = new Set([
   'appSettings',
@@ -121,12 +125,12 @@ export function decodeStorageValue(key: string, value: unknown): any {
     const bytes = new Uint8Array(words.length * 4)
     const view = new DataView(bytes.buffer)
     words.forEach((word: number, i: number) => view.setUint32(i * 4, word, true))
-    unpacked = JSON.parse(strFromU8(getBrotli().decompress(bytes.subarray(0, byteLength))))
+    unpacked = JSON.parse(textDecoder.decode(getBrotli().decompress(bytes.subarray(0, byteLength))))
   } else if (isEmojiGroupStorageKey(key) && typeof unpacked === 'string') {
     // Decode-only compatibility for the old Base64 + DEFLATE format.
     if (unpacked.startsWith('eg1:')) {
       const bytes = Uint8Array.from(atob(unpacked.slice(4)), char => char.charCodeAt(0))
-      unpacked = JSON.parse(strFromU8(inflateSync(bytes)))
+      unpacked = JSON.parse(textDecoder.decode(inflateSync(bytes)))
     } else if (/^eg\d+:/.test(unpacked)) throw new Error('Unsupported emoji group storage version')
   }
   return unpacked ?? null
@@ -140,7 +144,7 @@ function encodeCompactValue(value: unknown): unknown {
   if (value == null) return value
   const json = JSON.stringify(value)
   if (json === undefined) return null
-  const bytes = strToU8(json)
+  const bytes = textEncoder.encode(json)
   if (bytes.length < 256) return value
   const binary = getBrotli().compress(bytes, { quality: 9 })
   // JSON cannot store ArrayBuffer. Four bytes per unsigned integer avoids both

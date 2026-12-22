@@ -1,7 +1,6 @@
-/* Ant Design overrides + Options-only MD3 surface rules.
- * Loaded only by AntD / Options surfaces so Popup and initial Sidebar stay lean.
+/* Options-only MD3 surface rules.
+ * Loaded only by Options surfaces so Popup and initial Sidebar stay lean.
  */
-@import './antdOverrides.css';
 
 /* Ant Design radio buttons use a fixed white surface; explicitly theme the Telegram uploader control. */
 html.dark .telegram-upload-radio .ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked) {

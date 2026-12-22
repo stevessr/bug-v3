@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 // 跨平台构建脚本
 import { spawn } from 'child_process'
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
+import { promisify } from 'util'
 import zlib from 'zlib'
+
+const gzipAsync = promisify(zlib.gzip)
 
 // 定义环境变量配置
 const configs = {
@@ -120,8 +124,12 @@ try {
       const destPath = path.join(wasmPublicDest, file)
 
       if (fs.existsSync(srcPath)) {
-        fs.copyFileSync(srcPath, destPath)
-        copiedCount++
+        const srcStat = fs.statSync(srcPath)
+        const destStat = fs.existsSync(destPath) ? fs.statSync(destPath) : null
+        if (!destStat || destStat.size !== srcStat.size || destStat.mtimeMs < srcStat.mtimeMs) {
+          fs.copyFileSync(srcPath, destPath)
+          copiedCount++
+        }
       }
     })
 
@@ -150,26 +158,54 @@ function resolveViteCli() {
 // 自动回退到未压缩 wasm，行为一致。
 async function compressWasmAssets() {
   const assetsDir = path.resolve(process.cwd(), 'dist', 'assets')
+  const cacheDir = path.resolve(process.cwd(), 'node_modules', '.cache', 'bug-v3-wasm-gz')
   const targets = ['ffmpeg-core.wasm', 'avif_enc.wasm', 'brotli_wasm_bg.wasm']
   const toMb = bytes => `${(bytes / 1024 / 1024).toFixed(1)}MB`
 
-  for (const fileName of targets) {
-    const wasmPath = path.join(assetsDir, fileName)
-    if (!fs.existsSync(wasmPath)) {
-      console.log(`ℹ️ dist/assets/${fileName} 不存在，跳过 wasm 压缩`)
-      continue
-    }
-    const startedAt = Date.now()
-    const raw = fs.readFileSync(wasmPath)
-    const gzipped = zlib.gzipSync(raw, { level: 9 })
-    fs.writeFileSync(`${wasmPath}.gz`, gzipped)
-    fs.rmSync(wasmPath)
-    console.log(
-      `🗜️ ${fileName} → ${fileName}.gz: ${toMb(raw.length)} → ${toMb(
-        gzipped.length
-      )} (${Date.now() - startedAt}ms)`
-    )
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true })
+  } catch {
+    // Ignore read-only cache directories; fall back to uncached compression.
   }
+
+  await Promise.all(
+    targets.map(async fileName => {
+      const wasmPath = path.join(assetsDir, fileName)
+      if (!fs.existsSync(wasmPath)) {
+        console.log(`ℹ️ dist/assets/${fileName} 不存在，跳过 wasm 压缩`)
+        return
+      }
+      const startedAt = Date.now()
+      const raw = fs.readFileSync(wasmPath)
+      const hash = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16)
+      const cachePath = path.join(cacheDir, `${fileName}.${raw.length}.${hash}.gz`)
+      const outPath = `${wasmPath}.gz`
+
+      if (fs.existsSync(cachePath)) {
+        fs.copyFileSync(cachePath, outPath)
+        const cachedSize = fs.statSync(outPath).size
+        fs.rmSync(wasmPath)
+        console.log(
+          `🗜️ ${fileName} → ${fileName}.gz: ${toMb(raw.length)} → ${toMb(cachedSize)} (cached, ${Date.now() - startedAt}ms)`
+        )
+        return
+      }
+
+      const gzipped = await gzipAsync(raw, { level: 9 })
+      fs.writeFileSync(outPath, gzipped)
+      try {
+        fs.writeFileSync(cachePath, gzipped)
+      } catch {
+        // Best-effort cache write; never fail the build if node_modules is read-only.
+      }
+      fs.rmSync(wasmPath)
+      console.log(
+        `🗜️ ${fileName} → ${fileName}.gz: ${toMb(raw.length)} → ${toMb(
+          gzipped.length
+        )} (${Date.now() - startedAt}ms)`
+      )
+    })
+  )
 }
 
 const viteArgs = buildType === 'dev' ? [] : ['build', ...(watchBuild ? ['--watch'] : [])]

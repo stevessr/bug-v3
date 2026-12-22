@@ -1,4 +1,7 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source(none);
+@source '../**/*.{vue,ts,tsx,js,jsx,html}';
+@source '../../index.html';
+@source '../../discourse.html';
 
 /* Tailwind CSS 4 no longer auto-detects JavaScript configuration files. */
 @config '../../tailwind.config.js';

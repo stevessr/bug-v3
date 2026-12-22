@@ -1,5 +1,3 @@
-import { fetchFile } from '@ffmpeg/util'
-
 import {
   buildApngArgs,
   buildGifTwoPassArgs,
@@ -77,6 +75,9 @@ const INVALID_URL_MIME_TYPES = new Set([
   'application/xml',
   'text/xml'
 ])
+
+const blobToUint8Array = async (blob: Blob): Promise<Uint8Array> =>
+  new Uint8Array(await blob.arrayBuffer())
 
 const createJobId = () => `vid_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
 
@@ -464,7 +465,7 @@ async function encodeAnimatedAvifViaFfmpeg(
 
       try {
         jobSignal.throwIfAborted()
-        await ffmpeg.writeFile(inputPath, await fetchFile(input), { signal: jobSignal })
+        await ffmpeg.writeFile(inputPath, await blobToUint8Array(input), { signal: jobSignal })
         if (keepSourceFps) {
           // `ffmpeg -i file` exits non-zero but logs the stream info including "NN fps".
           lastLogs.length = 0
@@ -812,7 +813,7 @@ export async function convertVideoToAnimation(
             message: '正在写入视频到 WASM 内存...'
           })
           jobSignal.throwIfAborted()
-          await ffmpeg.writeFile(inputPath, await fetchFile(input), { signal: jobSignal })
+          await ffmpeg.writeFile(inputPath, await blobToUint8Array(input), { signal: jobSignal })
 
           if (options.format === 'gif') {
             const { pass1, pass2 } = buildGifTwoPassArgs(
